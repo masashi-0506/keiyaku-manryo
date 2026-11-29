@@ -27,7 +27,7 @@ test('平日は1通送り、送れたら区切り・控え・戻した知らせ�
   assert.equal(s.snapshot.a00003,'2027-03-31'); assert.deepEqual(s.pendingResets,{}); assert.deepEqual(s.pendingAsks,{}); assert.equal(s.lastDone,'2026-12-01');
   assert.deepEqual(g.writes,[]); assert.deepEqual(g.locks,[['取得',30000],['返却']]);
   assert.doesNotMatch(JSON.stringify(g.scriptProps),/見本|○○工業|△△商事/);
-  assert.equal(typeof ctx.KMR_onEdit,'function'); assert.equal(ctx.KMR_start,undefined); assert.equal(ctx.KMR_stop,undefined);
+  assert.equal(typeof ctx.KMR_onEdit,'function'); assert.equal(typeof ctx.KMR_start,'function'); assert.equal(typeof ctx.KMR_stop,'function');
 });
 test('run はマスタに一度も書かない（書く道具を使うと失敗）', () => {
   const {g,ctx}=setup();

@@ -38,7 +38,7 @@ test('1つの満了日を直すと同じ行のACの1セルだけを戻し、控�
   assert.deepEqual(s,{snapshot:{a00001:'2027-03-31'},notified:{'a00001|2026-12-31':30},pendingResets:{'a00001|2027-03-31':true},pendingAsks:{},lastDone:'2026-12-01'});
   assert.equal(g.sent.length,0); assert.deepEqual(g.locks,[['取得',30000],['返却']]);
   assert.doesNotMatch(frozen(g),/見本|○○工業/); assert.deepEqual(g.triggers,[]);
-  assert.equal(ctx.KMR_start,undefined); assert.equal(ctx.KMR_stop,undefined); assert.equal(ctx.KMR_approveMembers,undefined);
+  assert.equal(typeof ctx.KMR_start,'function'); assert.equal(typeof ctx.KMR_stop,'function'); assert.equal(typeof ctx.KMR_approveMembers,'function');
 });
 test('前後の日付がシリアル値の文字・数字・Date・年月日の文字でも同じに動く', () => {
   for(const [oldValue,value] of [['46387','46477'],[46387,46477],[D('2026-12-31'),D('2027-03-31')],['2026/12/31','2027/3/31'],['2026-12-31','2027-03-31']]){

@@ -197,7 +197,7 @@ test('buildMessage は設計書7の見本と同じ文面になる', () => {
 test('計算部分は Google の部品なしで動き、渡した記録と配列を変えない', () => {
   const ctx = loadGs();
   assert.equal(ctx.KMR_VERSION,'1.0.0');
-  assert.deepEqual(Object.keys(ctx).filter(k=>k!=='console').sort(),['KMR_APP','KMR_CORE','KMR_VERSION','KMR_onEdit','KMR_preview','KMR_run']);
+  assert.deepEqual(Object.keys(ctx).filter(k=>k!=='console').sort(),['KMR_APP','KMR_CORE','KMR_VERSION','KMR_approveMembers','KMR_onEdit','KMR_preview','KMR_run','KMR_start','KMR_stop']);
   const records = [rec({code:'a1',endYmd:'2026-12-31'}),rec({code:'a2',endYmd:'2026-12-15'})];
   const notified = {}, snapshot = {a1:'2026-11-30'}, p = people();
   const before = JSON.stringify({records,notified,snapshot,p});

@@ -73,7 +73,7 @@ function fakeGas(opts = {}) {
     sent: [], writes, logs: [], requests: [], propWrites: [], sheets, today: opts.today || '2026-12-01', locks: [],
     scriptProps: Object.assign({}, opts.scriptProps),
     userProps: opts.noToken ? {} : { TRM_AI_TOKEN: 'abcdefghij0123456789ABCD' }, // scan-secrets: sample（試験用の偽の鍵）
-    triggers: [],
+    triggers: [], triggerOps: [],
   };
   if (!opts.noApproval) g.userProps.KMR_APPROVED_MEMBERS = JSON.stringify([AI_ID,100,200,300,400]);
   Object.assign(g.userProps, opts.userProps);
@@ -103,21 +103,22 @@ function fakeGas(opts = {}) {
     const t = { handler, getHandlerFunction: () => handler };
     const b = {
       timeBased: () => b,
-      forSpreadsheet: () => b,
+      forSpreadsheet: (book) => { t.book = book; return b; },
       onEdit: () => { t.onEdit = true; return b; },
       everyDays: (n) => { t.everyDays = n; return b; },
       atHour: (h) => { t.hour = h; return b; },
       inTimezone: (tz) => { t.tz = tz; return b; },
-      create: () => { g.triggers.push(t); return t; },
+      create: () => { g.triggers.push(t); g.triggerOps.push(['作成',handler]); return t; },
     };
     return b;
   };
+  g.book = { getId: () => opts.bookId || '1FckzOkJZy1pwP5n7Ra60M86NFGMCOwaoJzcbPSCDZQI', getSheetByName: (n) => sheets[n] || null, getSpreadsheetTimeZone: () => 'Asia/Tokyo' };
   g.globals = {
     console: { log(s) { g.logs.push(s); } },
     Date: FakeDate,
     SpreadsheetApp: {
-      getActive: () => ({ getSheetByName: (n) => sheets[n] || null, getSpreadsheetTimeZone: () => 'Asia/Tokyo' }),
-      openById: () => ({ getSheetByName: (n) => sheets[n] || null, getSpreadsheetTimeZone: () => 'Asia/Tokyo' }),
+      getActive: () => g.book,
+      openById: () => g.book,
     },
     PropertiesService: { getScriptProperties: () => props(g.scriptProps), getUserProperties: () => props(g.userProps) },
     UrlFetchApp: {
@@ -138,13 +139,13 @@ function fakeGas(opts = {}) {
     ScriptApp: {
       newTrigger: trigger,
       getProjectTriggers: () => g.triggers.slice(),
-      deleteTrigger: (t) => { const i = g.triggers.indexOf(t); if (i >= 0) g.triggers.splice(i, 1); },
+      deleteTrigger: (t) => { const i = g.triggers.indexOf(t); if (i >= 0) { g.triggers.splice(i, 1); g.triggerOps.push(['削除',t.handler]); } },
     },
     LockService: {
       getScriptLock: () => { throw new Error('アカウントごとの札を使ってください'); },
       getUserLock: () => ({ tryLock: (ms) => { g.locks.push(['取得',ms]); return !opts.lockBusy; }, releaseLock: () => { g.locks.push(['返却']); } }),
     },
-    Session: { getEffectiveUser: () => ({ getEmail: () => 'sample@example.invalid' }) },
+    Session: { getEffectiveUser: () => ({ getEmail: () => opts.email || ['m44468008', 'gmail.com'].join('@') }) },
   };
   return g;
 }

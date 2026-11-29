@@ -310,6 +310,7 @@ var KMR_APP = (function () {
   var KMR_ROOM_ID = '372792909';  // 週次の担当者ルーム。設定では変えられない
   var KMR_ERROR_ROOM_ID = '450349792';
   var KMR_API = 'https://api.chatwork.com/v2';
+  var KMR_AI_ACCOUNT_ID = '11687305';
   var KMR_PARTS = { snapshot: 'KMR_SNAPSHOT', notified: 'KMR_NOTIFIED', pendingResets: 'KMR_PENDING_RESETS', pendingAsks: 'KMR_PENDING_ASKS' };
 
   function KMR_sp() { return PropertiesService.getScriptProperties(); }
@@ -416,13 +417,14 @@ var KMR_APP = (function () {
     if (typeof KMR_id !== 'string' && !(typeof KMR_id === 'number' && Number.isSafeInteger(KMR_id))) return '';
     return /^[1-9]\d*$/.test(String(KMR_id)) ? String(KMR_id) : '';
   }
-  function KMR_readMembers() {
-    var KMR_members = KMR_api('get', '/rooms/' + KMR_ROOM_ID + '/members');
+  function KMR_membersOf(KMR_room) {
+    var KMR_members = KMR_api('get', '/rooms/' + KMR_room + '/members');
     if (!Array.isArray(KMR_members) || !KMR_members.length || KMR_members.some(function (KMR_m) { return !KMR_m || !KMR_accountId(KMR_m.account_id); })) {
       throw new Error('参加者の一覧が読めませんでした');
     }
     return KMR_members;
   }
+  function KMR_readMembers() { return KMR_membersOf(KMR_ROOM_ID); }
   /** 一覧が空・読めない・認めていない人がいるときは、送ってよいとはみなさない */
   function KMR_checkMembers() {
     var KMR_approved;
@@ -632,6 +634,122 @@ var KMR_APP = (function () {
     finally { KMR_lock.releaseLock(); }
   }
 
+  /** 鍵と認めた一覧を持つアカウントでだけ、承認・開始を行う */
+  function KMR_requireOperator() {
+    var KMR_email;
+    try { KMR_email = Session.getEffectiveUser().getEmail().split('@'); }
+    catch (KMR_e) { throw new Error('実行するアカウントを確かめられませんでした。m44468008で実行してください'); }
+    if (KMR_email[0] !== 'm44468008' || KMR_email[1] !== 'gmail.com') throw new Error('m44468008のアカウントで実行してください');
+  }
+  /** 毎朝・編集時と同じ札を使い、記録と予約を取り合わない */
+  function KMR_controlLocked(KMR_work) {
+    var KMR_lock;
+    try {
+      KMR_lock = LockService.getUserLock();
+      if (!KMR_lock.tryLock(30000)) throw new Error('札が取れませんでした');
+    } catch (KMR_e) { throw new Error('ほかの動きが終わらず、札が取れませんでした。あとでもう一度実行してください'); }
+    try { return KMR_work(); } finally { KMR_lock.releaseLock(); }
+  }
+  function KMR_hasAi(KMR_members) {
+    return KMR_members.some(function (KMR_m) { return KMR_accountId(KMR_m.account_id) === KMR_AI_ACCOUNT_ID; });
+  }
+
+  /** previewで顔ぶれを見て「よい」と言ってもらったあとだけ、手で実行する */
+  function KMR_approveMembers() {
+    KMR_requireOperator();
+    return KMR_controlLocked(function () {
+      var KMR_reason = '送り先の参加者が読めないか、AI業務通知が入っていません';
+      try {
+        var KMR_members = KMR_readMembers();
+        if (!KMR_hasAi(KMR_members)) throw new Error('AI業務通知がいません');
+        var KMR_ids = [];
+        KMR_members.forEach(function (KMR_m) {
+          var KMR_id = KMR_accountId(KMR_m.account_id);
+          if (KMR_ids.indexOf(KMR_id) < 0) KMR_ids.push(KMR_id);
+        });
+        KMR_reason = '認めた参加者の一覧をしまえませんでした';
+        KMR_up().setProperty('KMR_APPROVED_MEMBERS', JSON.stringify(KMR_ids));
+        var KMR_lines = ['送り先の今の参加者を、認めた一覧としてしまいました（ルーム ' + KMR_ROOM_ID + '）'];
+        KMR_members.forEach(function (KMR_m) { KMR_lines.push(KMR_accountId(KMR_m.account_id) + ' ' + (typeof KMR_m.name === 'string' ? KMR_m.name : '表示名なし')); });
+        return KMR_log(KMR_lines.join('\n'));
+      } catch (KMR_e) { throw new Error('【契約満了の知らせ】' + KMR_reason); }
+    });
+  }
+
+  /** 開始の控え用。氏名が空の行も含め、稼働中の重複を数える。名前は使わない */
+  function KMR_startRecords(KMR_book) {
+    var KMR_sh = KMR_sheet(KMR_book, '派遣スタッフマスタ'), KMR_width = KMR_sh.getLastColumn();
+    var KMR_cols = KMR_CORE.findColumns(KMR_sh.getRange(3, 1, 1, KMR_width).getDisplayValues()[0]);
+    var KMR_count = KMR_sh.getLastRow() - 3;
+    if (KMR_count <= 0) return [];
+    var KMR_range = KMR_sh.getRange(4, 1, KMR_count, KMR_width);
+    var KMR_values = KMR_range.getValues(), KMR_displays = KMR_range.getDisplayValues();
+    return KMR_values.map(function (KMR_v, KMR_i) {
+      var KMR_d = KMR_displays[KMR_i];
+      return { status: String(KMR_d[KMR_cols.status]).trim(), code: String(KMR_d[KMR_cols.code]).trim(),
+        endYmd: KMR_CORE.parseDate(KMR_v[KMR_cols.end]), planned: String(KMR_d[KMR_cols.planned]).trim(), ac: String(KMR_d[KMR_cols.ac]).trim() };
+    });
+  }
+  function KMR_removeTriggers() {
+    var KMR_n = 0;
+    ScriptApp.getProjectTriggers().forEach(function (KMR_t) {
+      var KMR_handler = KMR_t.getHandlerFunction();
+      if (KMR_handler === 'KMR_run' || KMR_handler === 'KMR_onEdit') { ScriptApp.deleteTrigger(KMR_t); KMR_n++; }
+    });
+    return KMR_n;
+  }
+
+  /** すべて確かめてから記録と予約を作る。この日は送らない */
+  function KMR_start() {
+    KMR_requireOperator();
+    return KMR_controlLocked(function () {
+      var KMR_reason = '鍵が無いか、AI業務通知の鍵ではありません';
+      try {
+        KMR_token();
+        var KMR_me = KMR_api('get', '/me');
+        if (!KMR_me || KMR_accountId(KMR_me.account_id) !== KMR_AI_ACCOUNT_ID) throw new Error('鍵の持ち主が違います');
+        KMR_reason = '送り先の参加者が読めないか、AI業務通知が入っていません';
+        if (!KMR_hasAi(KMR_readMembers())) throw new Error('送り先にAI業務通知がいません');
+        KMR_reason = 'エラーのルームが読めないか、AI業務通知が入っていません';
+        var KMR_errorRoom = KMR_sp().getProperty('CHATWORK_ERROR_ROOM_ID') || KMR_ERROR_ROOM_ID;
+        if (!KMR_accountId(KMR_errorRoom) || !KMR_hasAi(KMR_membersOf(KMR_errorRoom))) throw new Error('エラーの送り先を確かめられません');
+        KMR_reason = '稼働人数管理のスプレッドシートで実行してください';
+        var KMR_book = SpreadsheetApp.getActive();
+        if (!KMR_book || KMR_book.getId() !== KMR_BOOK_ID) throw new Error('表が違います');
+        KMR_reason = 'マスタの見出しが無いか、重なっているか、行が読めませんでした';
+        var KMR_records = KMR_startRecords(KMR_book);
+        KMR_reason = '控えと記録が読めませんでした';
+        var KMR_state = KMR_loadState();
+        var KMR_started = KMR_sp().getProperty('KMR_SNAPSHOT_COUNT') !== null || !!KMR_state.lastDone ||
+          Object.keys(KMR_PARTS).some(function (KMR_kind) { return Object.keys(KMR_state[KMR_kind]).length > 0; });
+        var KMR_today = KMR_CORE.parseDate(new Date());
+        var KMR_snapshot = Object.create(null);
+        KMR_uniqueActive(KMR_records).forEach(function (KMR_r) { KMR_snapshot[KMR_r.code] = KMR_r.endYmd; });
+        KMR_state.snapshot = KMR_snapshot;
+        if (!KMR_started) KMR_state.notified = KMR_CORE.baselineNotified(KMR_records, KMR_today);
+        // 再開のとき、知らせ済みと未送信の両方はそのまま残す
+        KMR_state.lastDone = KMR_today;
+        var KMR_check = KMR_checkMembers();
+        if (!KMR_check.ok) { KMR_reason = KMR_check.reason; throw new Error('顔ぶれを確かめられません'); }
+        // ここまでの確認に失敗しても、記録と前の予約には一切触れない
+        KMR_reason = '開始の記録をしまえませんでした';
+        KMR_saveState(KMR_state);
+        KMR_reason = '予約を作れませんでした。予約の画面を確かめてください';
+        KMR_removeTriggers();
+        ScriptApp.newTrigger('KMR_run').timeBased().everyDays(1).atHour(9).inTimezone('Asia/Tokyo').create();
+        ScriptApp.newTrigger('KMR_onEdit').forSpreadsheet(KMR_book).onEdit().create();
+        return KMR_log('予約を2つ作りました（毎日9時台と、満了日を1セル直したとき）。今日は送らず、次の平日から確かめます');
+      } catch (KMR_e) { throw new Error('【契約満了の知らせ】' + KMR_reason); }
+    });
+  }
+  /** このアカウントのKMRの予約だけを消す。記録と認めた一覧は残す */
+  function KMR_stop() {
+    return KMR_controlLocked(function () {
+      try { return KMR_log('止めました（予約を ' + KMR_removeTriggers() + ' 件消しました。記録は残しています）'); }
+      catch (KMR_e) { throw new Error('【契約満了の知らせ】予約を消せませんでした。予約の画面を確かめてください'); }
+    });
+  }
+
   /** 顔ぶれを認める前にも使える。送信・書き込み・記録の変更はしない */
   function KMR_preview() {
     var KMR_lines = ['契約満了の知らせ ' + KMR_VERSION + '（ためし。送っていません）'];
@@ -658,10 +776,14 @@ var KMR_APP = (function () {
     return KMR_log(KMR_lines.join('\n'));
   }
 
-  return { run: KMR_run, preview: KMR_preview, onEdit: KMR_onEdit, loadState: KMR_loadState, saveState: KMR_saveState, checkMembers: KMR_checkMembers };
+  return { run: KMR_run, preview: KMR_preview, onEdit: KMR_onEdit, approveMembers: KMR_approveMembers, start: KMR_start, stop: KMR_stop, loadState: KMR_loadState, saveState: KMR_saveState, checkMembers: KMR_checkMembers };
 })();
 
 function KMR_run() { return KMR_APP.run(); }
 function KMR_preview() { return KMR_APP.preview(); }
 
 function KMR_onEdit(KMR_e) { return KMR_APP.onEdit(KMR_e); }
+
+function KMR_approveMembers() { return KMR_APP.approveMembers(); }
+function KMR_start() { return KMR_APP.start(); }
+function KMR_stop() { return KMR_APP.stop(); }
