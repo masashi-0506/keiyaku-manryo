@@ -1,7 +1,8 @@
 /**
  * 契約満了の知らせ v1.0.0
- * 計算だけの部分（Google の部品を使わない。Node で試験できる）。
- * 毎朝、契約満了の区切りと未送信の知らせを担当SMへ送る。マスタには書かない。
+ * 計算だけの部分は、Google の部品なしでNodeで試験できる。
+ * 毎朝、契約満了の区切りと未送信の知らせを担当SMへ送る。
+ * マスタに書くのは、満了日を1セル直したときの確認欄だけ。
  */
 var KMR_VERSION = '1.0.0';
 var KMR_CORE = (function () {
@@ -301,7 +302,7 @@ var KMR_CORE = (function () {
   };
 })();
 
-/** シート・Chatworkにつなぐ部分。マスタには書かない */
+/** シート・Chatworkにつなぐ部分。毎朝は読み取りだけ、編集時は確認欄の1セルだけに書く */
 var KMR_APP = (function () {
   'use strict';
   var KMR_BOOK_ID = '1FckzOkJZy1pwP5n7Ra60M86NFGMCOwaoJzcbPSCDZQI';
@@ -368,7 +369,7 @@ var KMR_APP = (function () {
     return KMR_state;
   }
 
-  /** 1つ8000バイト以内に分ける。すべての送信が済むまで、この関数は呼ばない */
+  /** 1つ8000バイト以内に分ける。毎朝の回では、すべて送れたあとだけ呼ぶ */
   function KMR_saveState(KMR_state) {
     var KMR_newProps = {}, KMR_props = KMR_sp(), KMR_oldProps = KMR_props.getProperties();
     Object.keys(KMR_PARTS).forEach(function (KMR_kind) {
@@ -560,6 +561,77 @@ var KMR_APP = (function () {
     try { return KMR_runUnlocked(KMR_today); } finally { KMR_lock.releaseLock(); }
   }
 
+  /** 満了日を1セル直したときだけ、同じ行の確認欄を戻す */
+  function KMR_onEdit(KMR_e) {
+    if (!KMR_e || !KMR_e.range) return;
+    var KMR_range = KMR_e.range, KMR_sh, KMR_row, KMR_column, KMR_old, KMR_new;
+    try {
+      if (KMR_range.getNumRows() !== 1 || KMR_range.getNumColumns() !== 1) return;
+      KMR_sh = KMR_range.getSheet();
+      KMR_row = KMR_range.getRow();
+      KMR_column = KMR_range.getColumn();
+      if (KMR_sh.getName() !== '派遣スタッフマスタ' || KMR_row < 4) return;
+      // 別の欄の編集では、記録も札も使わない
+      var KMR_header = String(KMR_sh.getRange(3, KMR_column).getValue()).replace(/\s+/g, '');
+      if (KMR_header !== '契約満了日') return;
+      KMR_old = KMR_CORE.parseDate(KMR_e.oldValue);
+      KMR_new = KMR_CORE.parseDate(KMR_e.value);
+      if (!KMR_old || !KMR_new) return KMR_log('前か新しい値が日付として読めないので、確認欄は戻しませんでした');
+      if (KMR_old === KMR_new) return;
+    } catch (KMR_error) { return KMR_notifyError('編集した場所と見出しが読めませんでした'); }
+
+    var KMR_lock;
+    try {
+      KMR_lock = LockService.getUserLock();
+      if (!KMR_lock.tryLock(30000)) return KMR_log('ほかの動きが終わらず札が取れなかったので、確認欄は戻しませんでした');
+    } catch (KMR_error) { return KMR_log('札が取れなかったので、確認欄は戻しませんでした'); }
+
+    var KMR_reason = 'マスタの見出しが無いか、重なっているか、読めませんでした';
+    try {
+      // 札を取ったあとに、イベントのシートの見出しを読み直す
+      var KMR_width = KMR_sh.getLastColumn();
+      var KMR_cols = KMR_CORE.findColumns(KMR_sh.getRange(3, 1, 1, KMR_width).getDisplayValues()[0]);
+      if (KMR_cols.end + 1 !== KMR_column) return;
+      KMR_reason = '編集した行と稼働中のコードが読めませんでした';
+      var KMR_count = KMR_sh.getLastRow() - 3;
+      if (KMR_row > KMR_sh.getLastRow() || KMR_count <= 0) return;
+      var KMR_rows = KMR_sh.getRange(4, 1, KMR_count, KMR_width).getDisplayValues();
+      var KMR_current = KMR_rows[KMR_row - 4];
+      var KMR_code = String(KMR_current[KMR_cols.code]).trim();
+      if (String(KMR_current[KMR_cols.status]).trim() !== '稼働中' || !KMR_code) return;
+      // 氏名が空でも稼働中の行は数える。退職済の行は数えない
+      var KMR_same = KMR_rows.filter(function (KMR_r) {
+        return String(KMR_r[KMR_cols.status]).trim() === '稼働中' && String(KMR_r[KMR_cols.code]).trim() === KMR_code;
+      }).length;
+      if (KMR_same !== 1) return;
+      KMR_reason = '控えと記録が読めませんでした';
+      var KMR_state = KMR_loadState();
+      if (!KMR_own(KMR_state.snapshot, KMR_code) || KMR_state.snapshot[KMR_code] !== KMR_old) return;
+
+      KMR_reason = '書く前に同じ行を確かめられませんでした';
+      var KMR_live = KMR_sh.getRange(KMR_row, 1, 1, KMR_width).getDisplayValues()[0];
+      if (String(KMR_live[KMR_cols.status]).trim() !== '稼働中' || String(KMR_live[KMR_cols.code]).trim() !== KMR_code) return;
+      // 処理待ちの間にさらに日付が変わっていたら、古いイベントで戻さない
+      if (KMR_CORE.parseDate(KMR_sh.getRange(KMR_row, KMR_column).getValue()) !== KMR_new) return;
+      var KMR_acRange = KMR_sh.getRange(KMR_row, KMR_cols.ac + 1);
+      var KMR_ac = String(KMR_acRange.getValue()).trim();
+      var KMR_reset = ['更新する', '更新しない（終了）', '先方と相談中', '本人と相談中'].indexOf(KMR_ac) >= 0;
+      if (!KMR_reset && KMR_ac !== '' && KMR_ac !== '未確認') return KMR_log('確認欄が選択肢にない値なので、戻しませんでした');
+      if (KMR_reset) {
+        KMR_reason = 'AC列の契約更新の確認に書けませんでした';
+        // マスタへの書き込みは、この1セルだけ
+        KMR_acRange.setValue('未確認');
+      }
+      KMR_state.snapshot[KMR_code] = KMR_new;
+      if (KMR_reset) KMR_state.pendingResets[KMR_code + '|' + KMR_new] = true;
+      // 空・未確認でも控えは進める。あとから選んだ答えを翌朝聞き直さないため
+      KMR_reason = '満了日を直したあとの記録をしまえませんでした';
+      KMR_saveState(KMR_state);
+      return KMR_log(KMR_reset ? '確認欄を未確認に戻し、知らせを残しました' : '確認欄には書かず、満了日の控えを直しました');
+    } catch (KMR_error) { return KMR_notifyError(KMR_reason); }
+    finally { KMR_lock.releaseLock(); }
+  }
+
   /** 顔ぶれを認める前にも使える。送信・書き込み・記録の変更はしない */
   function KMR_preview() {
     var KMR_lines = ['契約満了の知らせ ' + KMR_VERSION + '（ためし。送っていません）'];
@@ -586,8 +658,10 @@ var KMR_APP = (function () {
     return KMR_log(KMR_lines.join('\n'));
   }
 
-  return { run: KMR_run, preview: KMR_preview, loadState: KMR_loadState, saveState: KMR_saveState, checkMembers: KMR_checkMembers };
+  return { run: KMR_run, preview: KMR_preview, onEdit: KMR_onEdit, loadState: KMR_loadState, saveState: KMR_saveState, checkMembers: KMR_checkMembers };
 })();
 
 function KMR_run() { return KMR_APP.run(); }
 function KMR_preview() { return KMR_APP.preview(); }
+
+function KMR_onEdit(KMR_e) { return KMR_APP.onEdit(KMR_e); }
