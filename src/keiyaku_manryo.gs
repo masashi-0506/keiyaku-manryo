@@ -1,7 +1,7 @@
 /**
  * 契約満了の知らせ v1.0.0
  * 計算だけの部分（Google の部品を使わない。Node で試験できる）。
- * この段階では、シートへの書き込み・送信・予約は行わない。
+ * 毎朝、契約満了の区切りと未送信の知らせを担当SMへ送る。マスタには書かない。
  */
 var KMR_VERSION = '1.0.0';
 var KMR_CORE = (function () {
@@ -120,12 +120,12 @@ var KMR_CORE = (function () {
     return KMR_records.filter(function (KMR_r) { return KMR_text(KMR_r.status) === '稼働中' && !KMR_text(KMR_r.code); }).length;
   }
 
-  /** 控えにある日から変わり、答えが残った人を選ぶ。重複は終了した行も含めて避ける */
+  /** 控えにある日から変わり、答えが残った人を選ぶ。コードは稼働中の行だけで数える */
   function KMR_selectAsks(KMR_records, KMR_snapshot) {
     var KMR_counts = Object.create(null);
     KMR_records.forEach(function (KMR_r) {
       var KMR_code = KMR_text(KMR_r.code);
-      KMR_counts[KMR_code] = (KMR_counts[KMR_code] || 0) + 1;
+      if (KMR_text(KMR_r.status) === '稼働中' && KMR_code) KMR_counts[KMR_code] = (KMR_counts[KMR_code] || 0) + 1;
     });
     return KMR_records.filter(function (KMR_r) {
       var KMR_code = KMR_text(KMR_r.code);
@@ -300,3 +300,294 @@ var KMR_CORE = (function () {
     buildMessage: KMR_buildMessage, splitMessages: KMR_splitMessages, sendDay: KMR_sendDay
   };
 })();
+
+/** シート・Chatworkにつなぐ部分。マスタには書かない */
+var KMR_APP = (function () {
+  'use strict';
+  var KMR_BOOK_ID = '1FckzOkJZy1pwP5n7Ra60M86NFGMCOwaoJzcbPSCDZQI';
+  var KMR_SHEET_URL = 'https://docs.google.com/spreadsheets/d/' + KMR_BOOK_ID + '/edit?gid=1595668154';
+  var KMR_ROOM_ID = '372792909';  // 週次の担当者ルーム。設定では変えられない
+  var KMR_ERROR_ROOM_ID = '450349792';
+  var KMR_API = 'https://api.chatwork.com/v2';
+  var KMR_PARTS = { snapshot: 'KMR_SNAPSHOT', notified: 'KMR_NOTIFIED', pendingResets: 'KMR_PENDING_RESETS', pendingAsks: 'KMR_PENDING_ASKS' };
+
+  function KMR_sp() { return PropertiesService.getScriptProperties(); }
+  function KMR_up() { return PropertiesService.getUserProperties(); }
+  function KMR_log(KMR_s) { console.log(KMR_s); return KMR_s; }
+  function KMR_own(KMR_o, KMR_k) { return Object.prototype.hasOwnProperty.call(KMR_o, KMR_k); }
+  function KMR_map(KMR_v) { return KMR_v !== null && typeof KMR_v === 'object' && !Array.isArray(KMR_v); }
+  function KMR_bytes(KMR_s) {
+    var KMR_n = 0;
+    for (var KMR_ch of KMR_s) {
+      var KMR_cp = KMR_ch.codePointAt(0);
+      KMR_n += KMR_cp < 128 ? 1 : KMR_cp < 2048 ? 2 : KMR_cp < 65536 ? 3 : 4;
+    }
+    return KMR_n;
+  }
+  function KMR_ymd(KMR_v) { return typeof KMR_v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(KMR_v) && KMR_CORE.parseDate(KMR_v) === KMR_v; }
+  function KMR_endOfKey(KMR_key) { return KMR_key.slice(KMR_key.lastIndexOf('|') + 1); }
+
+  /** 記録の形を確かめる。名前・派遣先の欄は持たせない */
+  function KMR_validateMap(KMR_kind, KMR_values) {
+    if (!KMR_map(KMR_values)) throw new Error('記録の形が正しくありません');
+    Object.keys(KMR_values).forEach(function (KMR_key) {
+      var KMR_v = KMR_values[KMR_key];
+      if (KMR_kind === 'snapshot') {
+        if (!KMR_key || KMR_key.indexOf('|') >= 0 || !KMR_ymd(KMR_v)) throw new Error('控えの形が正しくありません');
+      } else {
+        // 空コードの区切りも表せる。未送信の知らせは空コードでは作らない
+        if (KMR_key.indexOf('|') < 0 || !KMR_ymd(KMR_endOfKey(KMR_key))) throw new Error('区切りの形が正しくありません');
+        if (KMR_kind === 'notified' ? [45, 30, 14].indexOf(KMR_v) < 0 : KMR_v !== true) throw new Error('記録の値が正しくありません');
+      }
+    });
+  }
+
+  /** 分けた記録を読む。壊れていたら、空の記録として上書きせず止める */
+  function KMR_loadState() {
+    var KMR_props = KMR_sp().getProperties(), KMR_state = {};
+    Object.keys(KMR_PARTS).forEach(function (KMR_kind) {
+      var KMR_prefix = KMR_PARTS[KMR_kind], KMR_count = KMR_props[KMR_prefix + '_COUNT'];
+      var KMR_values = Object.create(null);
+      if (KMR_count === undefined) {
+        if (Object.keys(KMR_props).some(function (KMR_k) { return KMR_k.indexOf(KMR_prefix + '_') === 0; })) throw new Error('記録の数が分かりません');
+      } else {
+        if (!/^[1-9]\d*$/.test(KMR_count) || Number(KMR_count) > 10000) throw new Error('記録の数が正しくありません');
+        for (var KMR_i = 0; KMR_i < Number(KMR_count); KMR_i++) {
+          var KMR_part = JSON.parse(KMR_props[KMR_prefix + '_' + KMR_i]);
+          KMR_validateMap(KMR_kind, KMR_part);
+          Object.keys(KMR_part).forEach(function (KMR_k) {
+            if (KMR_own(KMR_values, KMR_k)) throw new Error('記録が重なっています');
+            KMR_values[KMR_k] = KMR_part[KMR_k];
+          });
+        }
+      }
+      KMR_state[KMR_kind] = KMR_values;
+    });
+    KMR_state.lastDone = KMR_props.KMR_LAST_DONE || '';
+    if (KMR_state.lastDone && !KMR_ymd(KMR_state.lastDone)) throw new Error('済んだ日の形が正しくありません');
+    return KMR_state;
+  }
+
+  /** 1つ8000バイト以内に分ける。すべての送信が済むまで、この関数は呼ばない */
+  function KMR_saveState(KMR_state) {
+    var KMR_newProps = {}, KMR_props = KMR_sp(), KMR_oldProps = KMR_props.getProperties();
+    Object.keys(KMR_PARTS).forEach(function (KMR_kind) {
+      var KMR_values = KMR_state[KMR_kind] || {}, KMR_prefix = KMR_PARTS[KMR_kind];
+      KMR_validateMap(KMR_kind, KMR_values);
+      var KMR_chunk = Object.create(null), KMR_index = 0;
+      Object.keys(KMR_values).forEach(function (KMR_key) {
+        KMR_chunk[KMR_key] = KMR_values[KMR_key];
+        if (KMR_bytes(JSON.stringify(KMR_chunk)) <= 8000) return;
+        delete KMR_chunk[KMR_key];
+        if (!Object.keys(KMR_chunk).length) throw new Error('記録1件が大きすぎます');
+        KMR_newProps[KMR_prefix + '_' + KMR_index++] = JSON.stringify(KMR_chunk);
+        KMR_chunk = Object.create(null);
+        KMR_chunk[KMR_key] = KMR_values[KMR_key];
+        if (KMR_bytes(JSON.stringify(KMR_chunk)) > 8000) throw new Error('記録1件が大きすぎます');
+      });
+      KMR_newProps[KMR_prefix + '_' + KMR_index] = JSON.stringify(KMR_chunk);
+      KMR_newProps[KMR_prefix + '_COUNT'] = String(KMR_index + 1);
+    });
+    if (KMR_state.lastDone && !KMR_ymd(KMR_state.lastDone)) throw new Error('済んだ日の形が正しくありません');
+    KMR_newProps.KMR_LAST_DONE = KMR_state.lastDone || '';
+    KMR_props.setProperties(KMR_newProps);
+    Object.keys(KMR_oldProps).forEach(function (KMR_key) {
+      var KMR_ownedPart = Object.keys(KMR_PARTS).some(function (KMR_kind) { return new RegExp('^' + KMR_PARTS[KMR_kind] + '_\\d+$').test(KMR_key); });
+      if (KMR_ownedPart && !KMR_own(KMR_newProps, KMR_key)) KMR_props.deleteProperty(KMR_key);
+    });
+  }
+
+  function KMR_token() {
+    var KMR_t = KMR_up().getProperty('TRM_AI_TOKEN');
+    if (!KMR_t) throw new Error('AI業務通知の鍵がしまわれていません');
+    return KMR_t;
+  }
+  /** 返事の本文や例外の文を、エラーの知らせに入れない */
+  function KMR_api(KMR_method, KMR_path, KMR_body) {
+    var KMR_opt = { method: KMR_method, headers: { 'X-ChatWorkToken': KMR_token() }, muteHttpExceptions: true };
+    if (KMR_body !== undefined) KMR_opt.payload = { body: KMR_body };
+    var KMR_res = UrlFetchApp.fetch(KMR_API + KMR_path, KMR_opt);
+    var KMR_status = KMR_res.getResponseCode();
+    if (KMR_status < 200 || KMR_status >= 300) throw new Error('Chatworkとのやりとりができませんでした');
+    return JSON.parse(KMR_res.getContentText());
+  }
+  function KMR_accountId(KMR_id) {
+    if (typeof KMR_id !== 'string' && !(typeof KMR_id === 'number' && Number.isSafeInteger(KMR_id))) return '';
+    return /^[1-9]\d*$/.test(String(KMR_id)) ? String(KMR_id) : '';
+  }
+  function KMR_readMembers() {
+    var KMR_members = KMR_api('get', '/rooms/' + KMR_ROOM_ID + '/members');
+    if (!Array.isArray(KMR_members) || !KMR_members.length || KMR_members.some(function (KMR_m) { return !KMR_m || !KMR_accountId(KMR_m.account_id); })) {
+      throw new Error('参加者の一覧が読めませんでした');
+    }
+    return KMR_members;
+  }
+  /** 一覧が空・読めない・認めていない人がいるときは、送ってよいとはみなさない */
+  function KMR_checkMembers() {
+    var KMR_approved;
+    try {
+      KMR_approved = JSON.parse(KMR_up().getProperty('KMR_APPROVED_MEMBERS'));
+      if (!Array.isArray(KMR_approved) || !KMR_approved.length || KMR_approved.some(function (KMR_id) { return !KMR_accountId(KMR_id); })) throw new Error('一覧がありません');
+    } catch (KMR_e) { return { ok: false, unknownCount: 0, reason: '認めた参加者の一覧がありません。顔ぶれを確かめてください' }; }
+    try {
+      var KMR_ids = KMR_approved.map(KMR_accountId);
+      var KMR_unknown = KMR_readMembers().filter(function (KMR_m) { return KMR_ids.indexOf(KMR_accountId(KMR_m.account_id)) < 0; }).length;
+      return { ok: !KMR_unknown, unknownCount: KMR_unknown,
+        reason: KMR_unknown ? '認めていない参加者が' + KMR_unknown + '人います' : '' };
+    } catch (KMR_e) { return { ok: false, unknownCount: 0, reason: '送り先の参加者が読めませんでした' }; }
+  }
+  function KMR_notifyError(KMR_reason) {
+    try {
+      var KMR_room = KMR_sp().getProperty('CHATWORK_ERROR_ROOM_ID') || KMR_ERROR_ROOM_ID;
+      if (!KMR_accountId(KMR_room)) throw new Error('ルーム番号の形が正しくありません');
+      KMR_api('post', '/rooms/' + KMR_room + '/messages', '【契約満了の知らせ】うまく動きませんでした：' + KMR_reason);
+    } catch (KMR_e) {
+      // 元の例外を付けない。鍵が無い場合も、Googleの失敗のメールにはこの文だけが出る
+      throw new Error('【契約満了の知らせ】' + KMR_reason + '（鍵が無いか、エラーの知らせも送れませんでした）');
+    }
+    return KMR_log('エラーを知らせた');
+  }
+  function KMR_sheet(KMR_book, KMR_name) {
+    var KMR_sh = KMR_book.getSheetByName(KMR_name);
+    if (!KMR_sh) throw new Error('使う表が見つかりません');
+    return KMR_sh;
+  }
+  function KMR_holidays(KMR_book) {
+    var KMR_rows = KMR_sheet(KMR_book, '週次_設定').getDataRange().getDisplayValues();
+    var KMR_row = KMR_rows.filter(function (KMR_r) { return String(KMR_r[0]).trim() === 'HOLIDAYS'; })[0];
+    return KMR_row ? KMR_row[1] : '';
+  }
+  function KMR_readRecords(KMR_book) {
+    var KMR_sh = KMR_sheet(KMR_book, '派遣スタッフマスタ'), KMR_width = KMR_sh.getLastColumn();
+    var KMR_cols = KMR_CORE.findColumns(KMR_sh.getRange(3, 1, 1, KMR_width).getDisplayValues()[0]);
+    var KMR_count = KMR_sh.getLastRow() - 3;
+    if (KMR_count <= 0) return [];
+    var KMR_range = KMR_sh.getRange(4, 1, KMR_count, KMR_width);
+    return KMR_CORE.toRecords(KMR_range.getValues(), KMR_range.getDisplayValues(), KMR_cols, 4);
+  }
+  function KMR_uniqueActive(KMR_records) {
+    var KMR_duplicates = KMR_CORE.duplicateCodes(KMR_records);
+    return KMR_records.filter(function (KMR_r) {
+      return KMR_r.status === '稼働中' && KMR_r.code && KMR_duplicates.indexOf(KMR_r.code) < 0 && KMR_r.endYmd;
+    });
+  }
+  function KMR_attachPeople(KMR_items, KMR_people) {
+    var KMR_out = [];
+    KMR_CORE.groupBySm(KMR_items, KMR_people).forEach(function (KMR_g) {
+      KMR_g.items.forEach(function (KMR_item) { KMR_out.push({ record: KMR_item.record || KMR_item, person: KMR_g.person }); });
+    });
+    return KMR_out;
+  }
+
+  /** 未送信の記録は「コード|満了日 → true」。名前は今の稼働中の行からだけ取る */
+  function KMR_build(KMR_records, KMR_people, KMR_state, KMR_today) {
+    var KMR_unique = KMR_uniqueActive(KMR_records), KMR_current = Object.create(null);
+    KMR_unique.forEach(function (KMR_r) { KMR_current[KMR_r.code + '|' + KMR_r.endYmd] = KMR_r; });
+    var KMR_asks = Object.assign(Object.create(null), KMR_state.pendingAsks);
+    KMR_CORE.selectAsks(KMR_records, KMR_state.snapshot).forEach(function (KMR_item) { KMR_asks[KMR_item.record.code + '|' + KMR_item.record.endYmd] = true; });
+    function KMR_noticeRecords(KMR_pending) {
+      return Object.keys(KMR_pending).filter(function (KMR_k) { return KMR_own(KMR_current, KMR_k); }).map(function (KMR_k) { return KMR_current[KMR_k]; });
+    }
+    var KMR_resets = KMR_attachPeople(KMR_noticeRecords(KMR_state.pendingResets), KMR_people);
+    var KMR_askItems = KMR_attachPeople(KMR_noticeRecords(KMR_asks), KMR_people);
+    var KMR_targets = KMR_CORE.selectMilestones(KMR_records, KMR_today, KMR_state.notified);
+    var KMR_groups = KMR_CORE.groupBySm(KMR_targets, KMR_people);
+    return { targets: KMR_targets, resets: KMR_resets, asks: KMR_askItems,
+      messages: KMR_CORE.splitMessages(KMR_groups, KMR_resets, KMR_askItems, KMR_SHEET_URL), pendingAsks: KMR_asks };
+  }
+
+  /** 送れた分だけ済みにする。読めない・行が決まらない未送信の知らせは残す */
+  function KMR_nextState(KMR_state, KMR_records, KMR_built, KMR_today) {
+    var KMR_next = {
+      snapshot: Object.assign(Object.create(null), KMR_state.snapshot), notified: Object.assign(Object.create(null), KMR_state.notified),
+      pendingResets: Object.assign(Object.create(null), KMR_state.pendingResets), pendingAsks: Object.assign(Object.create(null), KMR_built.pendingAsks), lastDone: KMR_today
+    };
+    // 今シートにあるコードの控えは作り直す。退職済や稼働中の重複行の満了日は使わない
+    KMR_records.forEach(function (KMR_r) { delete KMR_next.snapshot[KMR_r.code]; });
+    KMR_uniqueActive(KMR_records).forEach(function (KMR_r) { KMR_next.snapshot[KMR_r.code] = KMR_r.endYmd; });
+    KMR_built.targets.forEach(function (KMR_t) { KMR_next.notified[KMR_t.record.code + '|' + KMR_t.record.endYmd] = KMR_t.milestone; });
+    ['resets', 'asks'].forEach(function (KMR_kind) {
+      KMR_built[KMR_kind].forEach(function (KMR_item) {
+        delete KMR_next[KMR_kind === 'resets' ? 'pendingResets' : 'pendingAsks'][KMR_item.record.code + '|' + KMR_item.record.endYmd];
+      });
+    });
+    Object.keys(KMR_PARTS).forEach(function (KMR_kind) {
+      Object.keys(KMR_next[KMR_kind]).forEach(function (KMR_key) {
+        var KMR_end = KMR_kind === 'snapshot' ? KMR_next.snapshot[KMR_key] : KMR_endOfKey(KMR_key);
+        if (KMR_CORE.daysBetween(KMR_end, KMR_today) >= 60) delete KMR_next[KMR_kind][KMR_key];
+      });
+    });
+    return KMR_next;
+  }
+
+  function KMR_runUnlocked(KMR_today) {
+    var KMR_reason = '控えと記録が読めませんでした';
+    try {
+      var KMR_state = KMR_loadState();
+      if (KMR_state.lastDone === KMR_today) return KMR_log('今日は済み');
+      KMR_reason = '会社の休みの表が読めませんでした';
+      var KMR_book = SpreadsheetApp.openById(KMR_BOOK_ID);
+      var KMR_day = KMR_CORE.sendDay(KMR_today, KMR_holidays(KMR_book));
+      if (!KMR_day.send) return KMR_log('送らない日：' + KMR_day.reason);
+      var KMR_check = KMR_checkMembers();
+      if (!KMR_check.ok) { KMR_reason = KMR_check.reason; throw new Error('送り先を確かめられませんでした'); }
+      KMR_reason = 'マスタの見出しが無いか、重なっているか、行が読めませんでした';
+      var KMR_records = KMR_readRecords(KMR_book);
+      KMR_reason = '週次_担当者の表が読めないか、有効な送り先がありません';
+      var KMR_people = KMR_CORE.parsePeople(KMR_sheet(KMR_book, '週次_担当者').getDataRange().getDisplayValues());
+      var KMR_built = KMR_build(KMR_records, KMR_people, KMR_state, KMR_today);
+      KMR_reason = '送信後の記録を作れませんでした';
+      var KMR_next = KMR_nextState(KMR_state, KMR_records, KMR_built, KMR_today);
+      for (var KMR_i = 0; KMR_i < KMR_built.messages.length; KMR_i++) {
+        // 分けた文も1通ごとに、送る直前に参加者を読み直す
+        KMR_check = KMR_checkMembers();
+        if (!KMR_check.ok) { KMR_reason = KMR_check.reason; throw new Error('送り先を確かめられませんでした'); }
+        KMR_reason = 'Chatworkに送れませんでした';
+        var KMR_sent = KMR_api('post', '/rooms/' + KMR_ROOM_ID + '/messages', KMR_built.messages[KMR_i]);
+        if (!KMR_sent || !KMR_sent.message_id) throw new Error('送れた返事がありません');
+      }
+      // 対象なしの日も正常に終わった控えを残す。次の日の変更を見落とさないため
+      KMR_reason = '送信後の記録をしまえませんでした';
+      KMR_saveState(KMR_next);
+      return KMR_log(KMR_built.messages.length ? '送った：' + KMR_built.messages.length + '通' : '対象なし');
+    } catch (KMR_e) { return KMR_notifyError(KMR_reason); }
+  }
+  function KMR_run() {
+    var KMR_today = KMR_CORE.parseDate(new Date()), KMR_day = KMR_CORE.sendDay(KMR_today, '');
+    if (!KMR_day.send) return KMR_log('送らない日：' + KMR_day.reason);
+    var KMR_lock = LockService.getUserLock();
+    if (!KMR_lock.tryLock(30000)) return KMR_notifyError('ほかの動きが終わらず、今日の分を確かめられませんでした');
+    try { return KMR_runUnlocked(KMR_today); } finally { KMR_lock.releaseLock(); }
+  }
+
+  /** 顔ぶれを認める前にも使える。送信・書き込み・記録の変更はしない */
+  function KMR_preview() {
+    var KMR_lines = ['契約満了の知らせ ' + KMR_VERSION + '（ためし。送っていません）'];
+    var KMR_today = KMR_CORE.parseDate(new Date());
+    KMR_lines.push('今日：' + KMR_today, '送り先：ルーム ' + KMR_ROOM_ID);
+    try {
+      var KMR_members = KMR_readMembers();
+      KMR_lines.push('送り先の今の参加者：');
+      KMR_members.forEach(function (KMR_m) { KMR_lines.push(KMR_accountId(KMR_m.account_id) + ' ' + (typeof KMR_m.name === 'string' ? KMR_m.name : '表示名なし')); });
+    } catch (KMR_e) { KMR_lines.push('送り先の参加者が読めませんでした'); }
+    try {
+      var KMR_book = SpreadsheetApp.openById(KMR_BOOK_ID), KMR_day = KMR_CORE.sendDay(KMR_today, KMR_holidays(KMR_book));
+      if (!KMR_day.send) KMR_lines.push('本番では送らない日：' + KMR_day.reason);
+      var KMR_state = KMR_loadState();
+      if (KMR_state.lastDone === KMR_today) KMR_lines.push('今日の分はもう済んでいます');
+      var KMR_records = KMR_readRecords(KMR_book), KMR_dup = KMR_CORE.duplicateCodes(KMR_records);
+      var KMR_dupRows = KMR_records.filter(function (KMR_r) { return KMR_r.status === '稼働中' && KMR_dup.indexOf(KMR_r.code) >= 0; }).length;
+      KMR_lines.push('同じコードの稼働中の行：' + KMR_dupRows + '行（' + KMR_dup.length + 'コード）', '空のコードの稼働中の行：' + KMR_CORE.countEmptyCodes(KMR_records) + '行');
+      var KMR_people = KMR_CORE.parsePeople(KMR_sheet(KMR_book, '週次_担当者').getDataRange().getDisplayValues());
+      var KMR_built = KMR_build(KMR_records, KMR_people, KMR_state, KMR_today);
+      if (!KMR_built.messages.length) KMR_lines.push('対象：なし');
+      KMR_built.messages.forEach(function (KMR_message, KMR_i) { KMR_lines.push('----- 文面 ' + (KMR_i + 1) + ' -----', KMR_message); });
+    } catch (KMR_e) { KMR_lines.push('文面を作れませんでした。見出し・担当者の表・記録を確かめてください'); }
+    return KMR_log(KMR_lines.join('\n'));
+  }
+
+  return { run: KMR_run, preview: KMR_preview, loadState: KMR_loadState, saveState: KMR_saveState, checkMembers: KMR_checkMembers };
+})();
+
+function KMR_run() { return KMR_APP.run(); }
+function KMR_preview() { return KMR_APP.preview(); }

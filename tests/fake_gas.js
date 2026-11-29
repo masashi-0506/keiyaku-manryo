@@ -9,7 +9,7 @@ function masterRows(allFilled) {
   const rows = [
     { 2: 'a00001', 3: '見本 太郎', 5: '見本一郎', 6: '○○工業' },
     { 2: 'a00002', 3: '見本 花子', 5: '見本不明', 6: '△△商事', 28: '先方と相談中' },
-    { 2: 'a00003', 3: '見本 次郎', 5: '見本二郎', 9: D('2027-03-31') },
+    { 2: 'a00003', 3: '見本 次郎', 5: '見本二郎', 9: D('2027-03-31'), 28: '更新する' },
     { 2: 'a00004', 3: '見本 三郎', 5: '見本二郎', 28: '更新する' },
     { 2: 'a00005', 3: '見本 四郎', 5: '髙見本三郎', 12: D('2026-12-31') },
   ];
@@ -57,9 +57,9 @@ function fakeSheet(values, name, writes) {
 function fakeGas(opts = {}) {
   const writes = [];
   const makeSheet = (name, rows) => fakeSheet(rows, name, writes);
-  const head = HEAD.map((h) => (opts.renameHeader && h === opts.renameHeader[0] ? opts.renameHeader[1] : h));
+  const head = (opts.head || HEAD).map((h) => (opts.renameHeader && h === opts.renameHeader[0] ? opts.renameHeader[1] : h));
   const sheets = {
-    '派遣スタッフマスタ': makeSheet('派遣スタッフマスタ', [['', '派遣社員 稼働管理マスタ（1人＝1行）'], [''], head].concat(masterRows(opts.allFilled))),
+    '派遣スタッフマスタ': makeSheet('派遣スタッフマスタ', [['', '派遣社員 稼働管理マスタ（1人＝1行）'], [''], head].concat((opts.rows || masterRows(opts.allFilled)))),
     '週次_担当者': makeSheet('週次_担当者', [
       ['担当者', '役割', 'Chatwork_ID', 'ルームID', '有効'],
       ['見本部長', '部長', '100', '372792909', true],
@@ -70,15 +70,19 @@ function fakeGas(opts = {}) {
     '週次_設定': makeSheet('週次_設定', [['設定名', '設定値', '説明'], ['HOLIDAYS', opts.holidays || '', '会社休業日']]),
   };
   const g = {
-    sent: [], writes, logs: [],
+    sent: [], writes, logs: [], requests: [], propWrites: [], sheets, today: opts.today || '2026-12-01', locks: [],
     scriptProps: Object.assign({}, opts.scriptProps),
     userProps: opts.noToken ? {} : { TRM_AI_TOKEN: 'abcdefghij0123456789ABCD' }, // scan-secrets: sample（試験用の偽の鍵）
     triggers: [],
   };
+  if (!opts.noApproval) g.userProps.KMR_APPROVED_MEMBERS = JSON.stringify([AI_ID,100,200,300,400]);
+  Object.assign(g.userProps, opts.userProps);
   const props = (store) => ({
+    getProperties: () => Object.assign({}, store),
+    setProperties: (values) => { Object.entries(values).forEach(([k,v]) => { store[k] = String(v); }); g.propWrites.push(Object.keys(values)); },
     getProperty: (k) => (k in store ? store[k] : null),
-    setProperty: (k, v) => { store[k] = String(v); },
-    deleteProperty: (k) => { delete store[k]; },
+    setProperty: (k, v) => { store[k] = String(v); g.propWrites.push([k]); },
+    deleteProperty: (k) => { delete store[k]; g.propWrites.push([k]); },
   });
   const defaultHttp = (url, method) => {
     if (method === 'post') return { code: 200, body: JSON.stringify({ message_id: '1' }) };
@@ -86,14 +90,14 @@ function fakeGas(opts = {}) {
     const m = url.match(/\/rooms\/(\d+)\/members$/);
     if (m) {
       const ids = (m[1] === opts.notMemberOf ? [] : [AI_ID]).concat([100, 200, 300, 400]);
-      return { code: 200, body: JSON.stringify(ids.map((id) => ({ account_id: id }))) };
+      return { code: 200, body: JSON.stringify(ids.map((id) => ({ account_id: id, name: '見本参加者' + id }))) };
     }
     return { code: 404, body: '{}' };
   };
-  const now = (opts.today || '2026-12-01') + 'T09:15:00+09:00';
+  const now = () => g.today + 'T09:15:00+09:00';
   class FakeDate extends Date {
-    constructor(...a) { if (a.length) super(...a); else super(now); }
-    static now() { return new Date(now).getTime(); }
+    constructor(...a) { if (a.length) super(...a); else super(now()); }
+    static now() { return new Date(now()).getTime(); }
   }
   const trigger = (handler) => {
     const t = { handler, getHandlerFunction: () => handler };
@@ -120,7 +124,8 @@ function fakeGas(opts = {}) {
       fetch: (url, o = {}) => {
         const method = (o.method || 'get').toLowerCase();
         if (method === 'post') g.sent.push({ url, method, body: o.payload && o.payload.body });
-        const r = (opts.http || defaultHttp)(url, method);
+        g.requests.push({url,method});
+        const r = (opts.http && opts.http(url, method)) || defaultHttp(url, method);
         return { getResponseCode: () => r.code, getContentText: () => r.body };
       },
     },
@@ -137,7 +142,7 @@ function fakeGas(opts = {}) {
     },
     LockService: {
       getScriptLock: () => { throw new Error('アカウントごとの札を使ってください'); },
-      getUserLock: () => ({ tryLock: () => !opts.lockBusy, waitLock: () => {}, releaseLock: () => {} }),
+      getUserLock: () => ({ tryLock: (ms) => { g.locks.push(['取得',ms]); return !opts.lockBusy; }, releaseLock: () => { g.locks.push(['返却']); } }),
     },
     Session: { getEffectiveUser: () => ({ getEmail: () => 'sample@example.invalid' }) },
   };

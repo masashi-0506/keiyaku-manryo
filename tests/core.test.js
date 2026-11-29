@@ -197,7 +197,7 @@ test('buildMessage は設計書7の見本と同じ文面になる', () => {
 test('計算部分は Google の部品なしで動き、渡した記録と配列を変えない', () => {
   const ctx = loadGs();
   assert.equal(ctx.KMR_VERSION,'1.0.0');
-  assert.deepEqual(Object.keys(ctx).filter(k=>k!=='console').sort(),['KMR_CORE','KMR_VERSION']);
+  assert.deepEqual(Object.keys(ctx).filter(k=>k!=='console').sort(),['KMR_APP','KMR_CORE','KMR_VERSION','KMR_preview','KMR_run']);
   const records = [rec({code:'a1',endYmd:'2026-12-31'}),rec({code:'a2',endYmd:'2026-12-15'})];
   const notified = {}, snapshot = {a1:'2026-11-30'}, p = people();
   const before = JSON.stringify({records,notified,snapshot,p});
@@ -210,4 +210,15 @@ test('計算部分は Google の部品なしで動き、渡した記録と配列
   assert.equal(JSON.stringify({records,notified,snapshot,p}),before);
   assert.equal(JSON.stringify(selected),itemsBefore);
   assert.equal(JSON.stringify(groups),groupsBefore);
+});
+
+test('selectAsks は稼働中だけでコードを数え、退職済の満了日を使わない', () => {
+  const current = rec({ endYmd:'2027-03-31', ac:'更新する' });
+  const retired = rec({ status:'退職済', endYmd:'2026-09-30', row:8 });
+  const snapshot = { a00000:'2026-12-31' };
+  const selected = C.selectAsks([retired,current],snapshot);
+  assert.equal(selected.length,1);
+  assert.equal(selected[0].record,current);
+  assert.equal(selected[0].oldYmd,'2026-12-31');
+  assert.equal(C.selectAsks([current,rec({row:9}),retired],snapshot).length,0);
 });
