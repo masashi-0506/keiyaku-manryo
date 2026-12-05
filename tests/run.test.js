@@ -37,13 +37,17 @@ test('run はマスタに一度も書かない（書く道具を使うと失敗�
   }
   ctx.KMR_run(); assert.equal(normal(g).length,1); assert.deepEqual(g.writes,[]);
 });
-test('送信500なら記録を何も変えず、次の日に区切りと両方の知らせをもう一度出す', () => {
+test('送信500はその場で反映し、次の日に区切りと両方の知らせを送り直さない', () => {
   let fail=true;
   const {g,ctx}=setup({http:(url,method)=>method==='post' && url.includes('/372792909/') && fail ? {code:500,body:'見本 太郎 ○○工業'} : undefined});
   seed(g,ctx,{snapshot:{a00003:'2026-12-31'},pendingResets:{'a00004|2026-12-31':true},pendingAsks:{'a00003|2027-03-31':true}});
-  const before=JSON.stringify(g.scriptProps); ctx.KMR_run(); assertUnchanged(g,before); assert.equal(errors(g).length,1);
+  ctx.KMR_run(); assert.equal(errors(g).length,1);
+  assert.match(errors(g)[0].body,/送り直しません.*4件/);
+  assert.equal(ctx.KMR_APP.loadState().notified['a00001|2026-12-31'],30);
+  assert.deepEqual(plain(ctx.KMR_APP.loadState().pendingResets),{});
+  assert.deepEqual(plain(ctx.KMR_APP.loadState().asked),{'a00003|2027-03-31':true});
   fail=false; g.today='2026-12-02'; ctx.KMR_run();
-  assert.equal(normal(g).length,2); assert.match(normal(g)[1].body,/a00001 見本 太郎/); assert.match(normal(g)[1].body,/「未確認」に戻しました/); assert.match(normal(g)[1].body,/今の契約についての答え/);
+  assert.equal(normal(g).length,1);
   assert.equal(ctx.KMR_APP.loadState().lastDone,'2026-12-02');
 });
 test('認めていない参加者は人数だけエラーに出し、記録を変えない', () => {
@@ -159,11 +163,14 @@ test('記録が壊れていたら送らず、初期値として上書きしな�
   const {g,ctx}=setup({scriptProps:{KMR_SNAPSHOT_0:'壊れたJSON',KMR_SNAPSHOT_COUNT:'1'}});
   const before=JSON.stringify(g.scriptProps); ctx.KMR_run(); assert.equal(normal(g).length,0); assert.equal(errors(g).length,1); assertUnchanged(g,before);
 });
-test('分けた文の2通目が失敗すると記録を変えず、各通の直前に参加者を確かめる', () => {
+test('分けた文の2通目がunknownでも反映し、各通の直前に参加者を確かめる', () => {
   let posts=0;
   const rows=Array.from({length:80},(_,i)=>row({2:'a'+i,6:'○○工業'.repeat(300),5:i<40?'見本一郎':'見本二郎'}));
   const {g,ctx}=setup({rows,http:(url,method)=>method==='post' && url.includes('/372792909/') && ++posts===2 ? {code:500,body:'失敗'}:undefined});
-  const before=JSON.stringify(g.scriptProps); ctx.KMR_run(); assert.equal(normal(g).length,2); assertUnchanged(g,before);
+  ctx.KMR_run(); assert.equal(normal(g).length,2);
+  assert.ok(Object.keys(ctx.KMR_APP.loadState().notified).length > 0);
+  assert.equal(ctx.KMR_APP.loadState().lastDone,'');
+  assert.equal(errors(g).length,1);
   const requests=g.requests.filter(r=>r.url.includes('/372792909/'));
   requests.forEach((r,i)=>{if(r.method==='post') assert.ok(requests[i-1].url.endsWith('/members'));});
 });

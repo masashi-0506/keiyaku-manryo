@@ -152,7 +152,7 @@ test('厳しい番号は前後空白だけ取り、番号なしはそのまま�
   assert.equal(C.monthlyParsePeople(rows)[1].id, '200');
   assert.equal(C.monthlyParsePeople(rows)[2].id, '300');
   assert.equal(C.monthlyParsePeople(rows)[5].id, '');
-  assert.equal(C.parsePeople([rows[0],['見本','SM','2x00','',true]])[0].id,'200');
+  assert.throws(() => C.parsePeople([rows[0],['見本','SM','2x00','',true]]), /番号/);
 });
 
 for (const id of ['2x00','0200','0','-200','2.00','２００','2 00','200\n300']) {
@@ -319,12 +319,12 @@ test('POST上限は分割後に数え、20件は成功・21件は例外', () => 
   assert.throws(()=>C.monthlyUnits(many,MONTH,URL),/上限20.*21/);
 });
 
-test('計算だけで動き、入力を変更せず、版は1.1.0', () => {
+test('計算だけで動き、入力を変更せず、版は1.2.0', () => {
   const rows = largeRows(3,1000), ps = people(), before = JSON.stringify({rows,ps});
   const selected = select(rows), selectedBefore = JSON.stringify(selected);
   const gs = C.monthlyGroup(selected.items,ps), groupsBefore = JSON.stringify(gs);
   C.monthlyUnits(gs,MONTH,URL); C.monthlyWindow('2027-01-05','');
   assert.equal(JSON.stringify({rows,ps}),before);
   assert.equal(JSON.stringify(selected),selectedBefore); assert.equal(JSON.stringify(gs),groupsBefore);
-  assert.equal(loadGs().KMR_VERSION,'1.1.0');
+  assert.equal(loadGs().KMR_VERSION,'1.2.0');
 });

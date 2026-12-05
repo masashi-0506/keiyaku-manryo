@@ -1,10 +1,10 @@
 /**
- * 契約満了の知らせ v1.1.0
+ * 契約満了の知らせ v1.2.0
  * 計算だけの部分は、Google の部品なしでNodeで試験できる。
  * 毎朝、契約満了の区切りと未送信の知らせを担当SMへ送る。
  * マスタに書くのは、満了日を1セル直したときの確認欄だけ。
  */
-var KMR_VERSION = '1.1.0';
+var KMR_VERSION = '1.2.0';
 var KMR_CORE = (function () {
   'use strict';
 
@@ -136,17 +136,37 @@ var KMR_CORE = (function () {
     }).map(function (KMR_r) { return { record: KMR_r, oldYmd: KMR_snapshot[KMR_text(KMR_r.code)] }; });
   }
 
-  /** 「週次_担当者」の表を読む。手本と同じく、番号は数字だけにする */
-  function KMR_parsePeople(KMR_values) {
-    return KMR_values.slice(1).filter(function (KMR_r) { return KMR_text(KMR_r[0]); }).map(function (KMR_r) {
-      return { name: KMR_text(KMR_r[0]), key: KMR_normalizeName(KMR_r[0]), role: KMR_text(KMR_r[1]),
-        id: KMR_text(KMR_r[2]).replace(/\D/g, ''), enabled: KMR_r[4] === true || KMR_text(KMR_r[4]).toUpperCase() === 'TRUE' };
+  /** 毎朝用も番号を修復せず、有効な同名と部長の重なりを止める */
+  function KMR_peopleError() {
+    var KMR_error = new Error('週次_担当者の表で、担当者が1つに決まりません（同じ名前・部長の数・番号の形）');
+    KMR_error.KMR_people = true;
+    return KMR_error;
+  }
+  function KMR_validatePeople(KMR_people) {
+    var KMR_seen = Object.create(null), KMR_managers = 0;
+    KMR_people.forEach(function (KMR_p) {
+      if (KMR_p.id && !/^[1-9]\d*$/.test(KMR_p.id)) throw KMR_peopleError();
+      if (!KMR_p.enabled) return;
+      var KMR_key = KMR_normalizeName(KMR_p.name);
+      if (KMR_seen[KMR_key]) throw KMR_peopleError();
+      KMR_seen[KMR_key] = true;
+      if (KMR_p.role === '部長') KMR_managers++;
     });
+    if (KMR_managers > 1) throw KMR_peopleError();
+  }
+  function KMR_parsePeople(KMR_values) {
+    var KMR_people = KMR_values.slice(1).filter(function (KMR_r) { return KMR_text(KMR_r[0]); }).map(function (KMR_r) {
+      return { name: KMR_text(KMR_r[0]), key: KMR_normalizeName(KMR_r[0]), role: KMR_text(KMR_r[1]),
+        id: KMR_text(KMR_r[2]), enabled: KMR_r[4] === true || KMR_text(KMR_r[4]).toUpperCase() === 'TRUE' };
+    });
+    KMR_validatePeople(KMR_people);
+    return KMR_people;
   }
   function KMR_record(KMR_item) { return KMR_item.record || KMR_item; }
 
   /** 担当SMは表の順、同じ担当では満了の近い順。不明の組は部長あてで最後にする */
   function KMR_groupBySm(KMR_items, KMR_people) {
+    KMR_validatePeople(KMR_people);
     var KMR_active = KMR_people.filter(function (KMR_p) { return KMR_p.enabled && KMR_p.id; });
     var KMR_groups = KMR_active.map(function (KMR_p) { return { person: KMR_p, unknown: false, items: [] }; });
     var KMR_unknown = [];
@@ -158,7 +178,7 @@ var KMR_CORE = (function () {
     var KMR_out = KMR_groups.filter(function (KMR_g) { return KMR_g.items.length; });
     if (KMR_unknown.length) {
       var KMR_manager = KMR_active.filter(function (KMR_p) { return KMR_p.role === '部長'; })[0];
-      if (!KMR_manager) throw new Error('週次_担当者に有効な部長がいません');
+      if (!KMR_manager) throw KMR_peopleError();
       KMR_out.push({ person: KMR_manager, unknown: true, items: KMR_unknown });
     }
     KMR_out.forEach(function (KMR_g) {
@@ -230,18 +250,22 @@ var KMR_CORE = (function () {
   }
 
   /** まず担当SMごとに分ける。1人の担当分も大きければ、行の間で分ける */
-  function KMR_splitMessages(KMR_groups, KMR_resets, KMR_asks, KMR_sheetUrl, KMR_maxLen) {
+  function KMR_splitParts(KMR_groups, KMR_resets, KMR_asks, KMR_sheetUrl, KMR_maxLen, KMR_today) {
     // APIの文字数上限に加え、公式ヘルプの65535バイトも守る。通常は目安の50000字以内
     // https://developer.chatwork.com/reference/post-rooms-room_id-messages
     // https://help.chatwork.com/hc/ja/articles/4407706923417
     var KMR_limit = KMR_maxLen === undefined ? 50000 : KMR_maxLen;
     if (!Number.isFinite(KMR_limit) || KMR_limit <= 0) throw new Error('文面の長さの上限が正しくありません');
     function KMR_build(KMR_parts) { return KMR_buildMessage(KMR_parts.groups, KMR_parts.resets, KMR_parts.asks, KMR_sheetUrl); }
-    function KMR_fits(KMR_message) { return KMR_message.length <= Math.min(KMR_limit, 65535) && KMR_utf8Length(KMR_message) <= 65535; }
+    function KMR_fits(KMR_parts) {
+      var KMR_message = KMR_build(KMR_parts);
+      return KMR_message.length <= Math.min(KMR_limit, 65535) && KMR_utf8Length(KMR_message) <= 65535 &&
+        (!KMR_today || KMR_utf8Length(JSON.stringify(KMR_sending(KMR_parts, KMR_today))) <= 8000);
+    }
     function KMR_empty() { return { groups: [], resets: [], asks: [] }; }
     if (!KMR_groups.length && !KMR_resets.length && !KMR_asks.length) return [];
     var KMR_whole = { groups: KMR_groups, resets: KMR_resets, asks: KMR_asks };
-    if (KMR_fits(KMR_build(KMR_whole))) return [KMR_build(KMR_whole)];
+    if (KMR_fits(KMR_whole)) return [KMR_whole];
     var KMR_buckets = [], KMR_byId = Object.create(null);
     function KMR_bucket(KMR_p) {
       if (!KMR_byId[KMR_p.id]) {
@@ -255,7 +279,7 @@ var KMR_CORE = (function () {
     KMR_asks.forEach(function (KMR_n) { KMR_bucket(KMR_noticePerson(KMR_n)).asks.push(KMR_n); });
     var KMR_out = [];
     KMR_buckets.forEach(function (KMR_b) {
-      if (KMR_fits(KMR_build(KMR_b))) { KMR_out.push(KMR_build(KMR_b)); return; }
+      if (KMR_fits(KMR_b)) { KMR_out.push(KMR_b); return; }
       var KMR_units = [];
       KMR_b.groups.forEach(function (KMR_g) {
         KMR_g.items.forEach(function (KMR_t) { KMR_units.push({ kind: 'groups', value: { person: KMR_g.person, unknown: KMR_g.unknown, items: [KMR_t] } }); });
@@ -271,15 +295,48 @@ var KMR_CORE = (function () {
           var KMR_last = KMR_trial.groups.pop();
           KMR_trial.groups.push({ person: KMR_last.person, unknown: KMR_last.unknown, items: KMR_last.items.concat(KMR_unit.value.items) });
         } else KMR_trial[KMR_unit.kind].push(KMR_unit.value);
-        if (KMR_fits(KMR_build(KMR_trial))) { KMR_current = KMR_trial; return; }
-        if (KMR_current.groups.length || KMR_current.resets.length || KMR_current.asks.length) KMR_out.push(KMR_build(KMR_current));
+        if (KMR_fits(KMR_trial)) { KMR_current = KMR_trial; return; }
+        if (KMR_current.groups.length || KMR_current.resets.length || KMR_current.asks.length) KMR_out.push(KMR_current);
         KMR_current = KMR_empty();
         KMR_current[KMR_unit.kind].push(KMR_unit.value);
-        if (!KMR_fits(KMR_build(KMR_current))) throw new Error('1人分の文面が長すぎます');
+        if (!KMR_fits(KMR_current)) { var KMR_error = new Error('1人分の文面か印が長すぎます（1件）'); KMR_error.KMR_size = true; throw KMR_error; }
       });
-      KMR_out.push(KMR_build(KMR_current));
+      KMR_out.push(KMR_current);
     });
     return KMR_out;
+  }
+
+  /** 名前を持たない印。状態を書き換えても8000バイトを超えないようsendingで測る */
+  function KMR_sending(KMR_parts, KMR_today) {
+    var KMR_items = [];
+    function KMR_add(KMR_kind, KMR_item) {
+      var KMR_r = KMR_record(KMR_item), KMR_entry = { kind: KMR_kind, key: KMR_text(KMR_r.code) + '|' + KMR_r.endYmd };
+      if (KMR_kind === 'targets') KMR_entry.milestone = KMR_item.milestone;
+      KMR_items.push(KMR_entry);
+    }
+    KMR_parts.groups.forEach(function (KMR_g) { KMR_g.items.forEach(function (KMR_t) { KMR_add('targets', KMR_t); }); });
+    ['resets', 'asks'].forEach(function (KMR_kind) { KMR_parts[KMR_kind].forEach(function (KMR_t) { KMR_add(KMR_kind, KMR_t); }); });
+    return { status: 'sending', day: KMR_today, items: KMR_items };
+  }
+  function KMR_splitMessages(KMR_groups, KMR_resets, KMR_asks, KMR_sheetUrl, KMR_maxLen) {
+    return KMR_splitParts(KMR_groups, KMR_resets, KMR_asks, KMR_sheetUrl, KMR_maxLen).map(function (KMR_p) {
+      return KMR_buildMessage(KMR_p.groups, KMR_p.resets, KMR_p.asks, KMR_sheetUrl);
+    });
+  }
+  function KMR_messageUnits(KMR_groups, KMR_resets, KMR_asks, KMR_sheetUrl, KMR_today) {
+    var KMR_units = KMR_splitParts(KMR_groups, KMR_resets, KMR_asks, KMR_sheetUrl, undefined, KMR_today).map(function (KMR_p) {
+      return { body: KMR_buildMessage(KMR_p.groups, KMR_p.resets, KMR_p.asks, KMR_sheetUrl), marker: KMR_sending(KMR_p, KMR_today) };
+    });
+    var KMR_seen = Object.create(null), KMR_duplicates = Object.create(null);
+    KMR_units.forEach(function (KMR_u, KMR_i) {
+      KMR_u.marker.items.forEach(function (KMR_t) {
+        if (Object.prototype.hasOwnProperty.call(KMR_seen, KMR_t.key) && KMR_seen[KMR_t.key] !== KMR_i) KMR_duplicates[KMR_t.key] = true;
+        KMR_seen[KMR_t.key] = KMR_i;
+      });
+    });
+    var KMR_count = Object.keys(KMR_duplicates).length;
+    if (KMR_count) { var KMR_error = new Error('文どうしの印が重なっています'); KMR_error.KMR_duplicates = KMR_count; throw KMR_error; }
+    return KMR_units;
   }
 
   /** 土日と「週次_設定」の HOLIDAYS の日は送らない（手本と同じ） */
@@ -539,7 +596,7 @@ var KMR_CORE = (function () {
     baselineNotified: KMR_baselineNotified, selectAsks: KMR_selectAsks,
     duplicateCodes: KMR_duplicateCodes, countEmptyCodes: KMR_countEmptyCodes,
     normalizeName: KMR_normalizeName, parsePeople: KMR_parsePeople, groupBySm: KMR_groupBySm,
-    buildMessage: KMR_buildMessage, splitMessages: KMR_splitMessages, sendDay: KMR_sendDay,
+    buildMessage: KMR_buildMessage, splitMessages: KMR_splitMessages, messageUnits: KMR_messageUnits, sendDay: KMR_sendDay,
     monthlyFindColumns: KMR_monthlyFindColumns, monthlyToRecords: KMR_monthlyToRecords,
     monthlySendDay: KMR_monthlySendDay, monthlyWindow: KMR_monthlyWindow, monthlySecondFriday: KMR_monthlySecondFriday,
     monthlySelect: KMR_monthlySelect, monthlyParsePeople: KMR_monthlyParsePeople, monthlyGroup: KMR_monthlyGroup,
@@ -556,7 +613,7 @@ var KMR_APP = (function () {
   var KMR_ERROR_ROOM_ID = '450349792';
   var KMR_API = 'https://api.chatwork.com/v2';
   var KMR_AI_ACCOUNT_ID = '11687305';
-  var KMR_PARTS = { snapshot: 'KMR_SNAPSHOT', notified: 'KMR_NOTIFIED', pendingResets: 'KMR_PENDING_RESETS', pendingAsks: 'KMR_PENDING_ASKS' };
+  var KMR_PARTS = { snapshot: 'KMR_SNAPSHOT', notified: 'KMR_NOTIFIED', pendingResets: 'KMR_PENDING_RESETS', pendingAsks: 'KMR_PENDING_ASKS', asked: 'KMR_ASKED' };
 
   function KMR_sp() { return PropertiesService.getScriptProperties(); }
   function KMR_up() { return PropertiesService.getUserProperties(); }
@@ -608,14 +665,16 @@ var KMR_APP = (function () {
           });
         }
       }
-      KMR_state[KMR_kind] = KMR_values;
+      // 既存のloadStateの列挙形式を保つ。保存はKMR_PARTSからaskedも明示して読む
+      if (KMR_kind === 'asked') Object.defineProperty(KMR_state, KMR_kind, { value: KMR_values, writable: true });
+      else KMR_state[KMR_kind] = KMR_values;
     });
     KMR_state.lastDone = KMR_props.KMR_LAST_DONE || '';
     if (KMR_state.lastDone && !KMR_ymd(KMR_state.lastDone)) throw new Error('済んだ日の形が正しくありません');
     return KMR_state;
   }
 
-  /** 1つ8000バイト以内に分ける。毎朝の回では、すべて送れたあとだけ呼ぶ */
+  /** 1つ8000バイト以内に分ける。各通の反映と、すべて送れた日の控えに使う */
   function KMR_saveState(KMR_state) {
     var KMR_newProps = {}, KMR_props = KMR_sp(), KMR_oldProps = KMR_props.getProperties();
     Object.keys(KMR_PARTS).forEach(function (KMR_kind) {
@@ -728,7 +787,7 @@ var KMR_APP = (function () {
   }
 
   /** 未送信の記録は「コード|満了日 → true」。名前は今の稼働中の行からだけ取る */
-  function KMR_build(KMR_records, KMR_people, KMR_state, KMR_today) {
+  function KMR_build(KMR_records, KMR_people, KMR_state, KMR_today, KMR_exclude) {
     var KMR_unique = KMR_uniqueActive(KMR_records), KMR_current = Object.create(null);
     KMR_unique.forEach(function (KMR_r) { KMR_current[KMR_r.code + '|' + KMR_r.endYmd] = KMR_r; });
     var KMR_asks = Object.assign(Object.create(null), KMR_state.pendingAsks);
@@ -736,19 +795,25 @@ var KMR_APP = (function () {
     function KMR_noticeRecords(KMR_pending) {
       return Object.keys(KMR_pending).filter(function (KMR_k) { return KMR_own(KMR_current, KMR_k); }).map(function (KMR_k) { return KMR_current[KMR_k]; });
     }
-    var KMR_resets = KMR_attachPeople(KMR_noticeRecords(KMR_state.pendingResets), KMR_people);
-    var KMR_askItems = KMR_attachPeople(KMR_noticeRecords(KMR_asks), KMR_people);
-    var KMR_targets = KMR_CORE.selectMilestones(KMR_records, KMR_today, KMR_state.notified);
+    Object.keys(KMR_state.asked).forEach(function (KMR_k) { delete KMR_asks[KMR_k]; });
+    function KMR_excluded(KMR_kind, KMR_item) {
+      var KMR_r = KMR_item.record || KMR_item, KMR_key = KMR_r.code + '|' + KMR_r.endYmd;
+      return KMR_exclude && KMR_exclude.items.some(function (KMR_t) { return KMR_t.kind === KMR_kind && KMR_t.key === KMR_key; });
+    }
+    var KMR_resets = KMR_attachPeople(KMR_noticeRecords(KMR_state.pendingResets), KMR_people).filter(function (KMR_t) { return !KMR_excluded('resets', KMR_t); });
+    var KMR_askItems = KMR_attachPeople(KMR_noticeRecords(KMR_asks), KMR_people).filter(function (KMR_t) { return !KMR_excluded('asks', KMR_t); });
+    var KMR_targets = KMR_CORE.selectMilestones(KMR_records, KMR_today, KMR_state.notified).filter(function (KMR_t) { return !KMR_excluded('targets', KMR_t); });
     var KMR_groups = KMR_CORE.groupBySm(KMR_targets, KMR_people);
-    return { targets: KMR_targets, resets: KMR_resets, asks: KMR_askItems,
-      messages: KMR_CORE.splitMessages(KMR_groups, KMR_resets, KMR_askItems, KMR_SHEET_URL), pendingAsks: KMR_asks };
+    var KMR_units = KMR_CORE.messageUnits(KMR_groups, KMR_resets, KMR_askItems, KMR_SHEET_URL, KMR_today);
+    return { units: KMR_units, targets: KMR_targets, resets: KMR_resets, asks: KMR_askItems,
+      messages: KMR_units.map(function (KMR_u) { return KMR_u.body; }), pendingAsks: KMR_asks };
   }
 
   /** 送れた分だけ済みにする。読めない・行が決まらない未送信の知らせは残す */
   function KMR_nextState(KMR_state, KMR_records, KMR_built, KMR_today) {
     var KMR_next = {
       snapshot: Object.assign(Object.create(null), KMR_state.snapshot), notified: Object.assign(Object.create(null), KMR_state.notified),
-      pendingResets: Object.assign(Object.create(null), KMR_state.pendingResets), pendingAsks: Object.assign(Object.create(null), KMR_built.pendingAsks), lastDone: KMR_today
+      pendingResets: Object.assign(Object.create(null), KMR_state.pendingResets), pendingAsks: Object.assign(Object.create(null), KMR_built.pendingAsks), asked: Object.create(null), lastDone: KMR_today
     };
     // 今シートにあるコードの控えは作り直す。退職済や稼働中の重複行の満了日は使わない
     KMR_records.forEach(function (KMR_r) { delete KMR_next.snapshot[KMR_r.code]; });
@@ -768,10 +833,82 @@ var KMR_APP = (function () {
     return KMR_next;
   }
 
-  function KMR_runUnlocked(KMR_today) {
-    var KMR_reason = '控えと記録が読めませんでした';
+  /** 印は壊れていたら止める。例外や返事の本文は外へ出さない */
+  function KMR_readSending() {
+    var KMR_raw = KMR_sp().getProperty('KMR_SENDING');
+    if (KMR_raw === null) return null;
+    var KMR_marker = JSON.parse(KMR_raw);
+    if (KMR_bytes(KMR_raw) > 8000 || !KMR_map(KMR_marker) || ['sending', 'applied'].indexOf(KMR_marker.status) < 0 ||
+        !KMR_ymd(KMR_marker.day) || !Array.isArray(KMR_marker.items) || !KMR_marker.items.length ||
+        Object.keys(KMR_marker).sort().join(',') !== 'day,items,status') throw new Error('送りの印が正しくありません');
+    KMR_marker.items.forEach(function (KMR_t) {
+      if (!KMR_map(KMR_t) || ['targets', 'resets', 'asks'].indexOf(KMR_t.kind) < 0 || typeof KMR_t.key !== 'string' ||
+          KMR_t.key.indexOf('|') < 0 || !KMR_ymd(KMR_endOfKey(KMR_t.key)) ||
+          Object.keys(KMR_t).sort().join(',') !== (KMR_t.kind === 'targets' ? 'key,kind,milestone' : 'key,kind') ||
+          (KMR_t.kind === 'targets' && [45, 30, 14].indexOf(KMR_t.milestone) < 0)) throw new Error('送りの印の中身が正しくありません');
+    });
+    return KMR_marker;
+  }
+  /** 控えと済んだ日は進めない。集合への追加と削除だけなので再適用できる */
+  function KMR_applySending(KMR_state, KMR_marker) {
+    KMR_marker.items.forEach(function (KMR_t) {
+      if (KMR_t.kind === 'targets') {
+        var KMR_old = KMR_state.notified[KMR_t.key];
+        KMR_state.notified[KMR_t.key] = KMR_old ? Math.min(KMR_old, KMR_t.milestone) : KMR_t.milestone;
+      } else {
+        delete KMR_state[KMR_t.kind === 'resets' ? 'pendingResets' : 'pendingAsks'][KMR_t.key];
+        if (KMR_t.kind === 'asks') KMR_state.asked[KMR_t.key] = true;
+      }
+    });
+  }
+  function KMR_writeSending(KMR_marker) { KMR_sp().setProperty('KMR_SENDING', JSON.stringify(KMR_marker)); }
+  function KMR_warnSending(KMR_marker) {
     try {
-      var KMR_state = KMR_loadState();
+      KMR_notifyError('送れたか分からない知らせがあります。送り直しません。ルームで確かめてください（' + KMR_marker.items.length + '件）');
+    } catch (KMR_e) {
+      var KMR_error = new Error('送れたか分からない知らせの警告を送れませんでした。送り直しません（' + KMR_marker.items.length + '件）');
+      KMR_error.KMR_warningFailed = true;
+      throw KMR_error;
+    }
+    KMR_sp().deleteProperty('KMR_SENDING');
+  }
+  function KMR_cleanupSending(KMR_state, KMR_marker) {
+    if (KMR_marker.status === 'sending') {
+      KMR_applySending(KMR_state, KMR_marker);
+      KMR_saveState(KMR_state);
+      KMR_marker.status = 'applied';
+      KMR_writeSending(KMR_marker);
+    }
+    KMR_warnSending(KMR_marker);
+  }
+  /** 毎朝専用のPOST。429だけを送り直せる結果とする */
+  function KMR_postMessage(KMR_body) {
+    var KMR_opt = { method: 'post', headers: { 'X-ChatWorkToken': KMR_token() }, muteHttpExceptions: true, payload: { body: KMR_body } };
+    try {
+      var KMR_res = UrlFetchApp.fetch(KMR_API + '/rooms/' + KMR_ROOM_ID + '/messages', KMR_opt), KMR_status = KMR_res.getResponseCode();
+      if (KMR_status === 429) return 'retry';
+      if (KMR_status >= 200 && KMR_status < 300) {
+        var KMR_reply = JSON.parse(KMR_res.getContentText());
+        if (KMR_reply && KMR_accountId(KMR_reply.message_id)) return 'sent';
+      }
+    } catch (KMR_e) { return 'unknown'; }
+    return 'unknown';
+  }
+  function KMR_buildReason(KMR_error, KMR_fallback) {
+    if (KMR_error.KMR_people) return '週次_担当者の表で、担当者が1つに決まりません（同じ名前・部長の数・番号の形）';
+    if (KMR_error.KMR_duplicates) return '同じ印が2つ以上の文に入っています（' + KMR_error.KMR_duplicates + '件）。送りません';
+    if (KMR_error.KMR_size) return '1件の文面か印が上限を超えています（1件）。送りません';
+    return KMR_fallback;
+  }
+  function KMR_runUnlocked(KMR_today) {
+    var KMR_reason = '控えと記録か、送りの印が読めませんでした';
+    try {
+      var KMR_state = KMR_loadState(), KMR_marker = KMR_readSending();
+      // 今日が済みでも、前回の警告と消去を先に終える
+      if (KMR_marker) {
+        KMR_reason = '前の回の送りの印を片付けられませんでした。送り直しません';
+        KMR_cleanupSending(KMR_state, KMR_marker);
+      }
       if (KMR_state.lastDone === KMR_today) return KMR_log('今日は済み');
       KMR_reason = '会社の休みの表が読めませんでした';
       var KMR_book = SpreadsheetApp.openById(KMR_BOOK_ID);
@@ -783,22 +920,43 @@ var KMR_APP = (function () {
       var KMR_records = KMR_readRecords(KMR_book);
       KMR_reason = '週次_担当者の表が読めないか、有効な送り先がありません';
       var KMR_people = KMR_CORE.parsePeople(KMR_sheet(KMR_book, '週次_担当者').getDataRange().getDisplayValues());
+      KMR_reason = '文面か印を組み立てられませんでした';
       var KMR_built = KMR_build(KMR_records, KMR_people, KMR_state, KMR_today);
       KMR_reason = '送信後の記録を作れませんでした';
       var KMR_next = KMR_nextState(KMR_state, KMR_records, KMR_built, KMR_today);
-      for (var KMR_i = 0; KMR_i < KMR_built.messages.length; KMR_i++) {
-        // 分けた文も1通ごとに、送る直前に参加者を読み直す
+      for (var KMR_i = 0; KMR_i < KMR_built.units.length; KMR_i++) {
         KMR_check = KMR_checkMembers();
         if (!KMR_check.ok) { KMR_reason = KMR_check.reason; throw new Error('送り先を確かめられませんでした'); }
+        var KMR_unit = KMR_built.units[KMR_i];
+        KMR_reason = '送る前の印をしまえませんでした';
+        KMR_writeSending(KMR_unit.marker);
         KMR_reason = 'Chatworkに送れませんでした';
-        var KMR_sent = KMR_api('post', '/rooms/' + KMR_ROOM_ID + '/messages', KMR_built.messages[KMR_i]);
-        if (!KMR_sent || !KMR_sent.message_id) throw new Error('送れた返事がありません');
+        var KMR_result = KMR_postMessage(KMR_unit.body);
+        if (KMR_result === 'retry') {
+          KMR_sp().deleteProperty('KMR_SENDING');
+          KMR_reason = 'Chatworkが混み合っています。残りは次の送る日に送ります';
+          throw new Error('送りを止めます');
+        }
+        KMR_reason = '送信後の記録をしまえませんでした。送り直しません';
+        KMR_applySending(KMR_state, KMR_unit.marker);
+        if (KMR_result === 'unknown') {
+          KMR_saveState(KMR_state);
+          KMR_unit.marker.status = 'applied';
+          KMR_writeSending(KMR_unit.marker);
+          KMR_reason = '送れたか分からない知らせの警告か印の消去ができませんでした。送り直しません';
+          KMR_warnSending(KMR_unit.marker);
+          return KMR_log('送れたか分からない知らせを反映しました');
+        }
+        // 最後だけは、控えを作り直す保存と一緒にする
+        KMR_saveState(KMR_i === KMR_built.units.length - 1 ? KMR_next : KMR_state);
+        KMR_sp().deleteProperty('KMR_SENDING');
       }
-      // 対象なしの日も正常に終わった控えを残す。次の日の変更を見落とさないため
-      KMR_reason = '送信後の記録をしまえませんでした';
-      KMR_saveState(KMR_next);
-      return KMR_log(KMR_built.messages.length ? '送った：' + KMR_built.messages.length + '通' : '対象なし');
-    } catch (KMR_e) { return KMR_notifyError(KMR_reason); }
+      if (!KMR_built.units.length) { KMR_reason = '控えと済んだ日をしまえませんでした'; KMR_saveState(KMR_next); }
+      return KMR_log(KMR_built.units.length ? '送った：' + KMR_built.units.length + '通' : '対象なし');
+    } catch (KMR_e) {
+      if (KMR_e.KMR_warningFailed) throw KMR_e;
+      return KMR_notifyError(KMR_buildReason(KMR_e, KMR_reason));
+    }
   }
   function KMR_run() {
     var KMR_today = KMR_CORE.parseDate(new Date()), KMR_day = KMR_CORE.sendDay(KMR_today, '');
@@ -971,6 +1129,7 @@ var KMR_APP = (function () {
         var KMR_snapshot = Object.create(null);
         KMR_uniqueActive(KMR_records).forEach(function (KMR_r) { KMR_snapshot[KMR_r.code] = KMR_r.endYmd; });
         KMR_state.snapshot = KMR_snapshot;
+        KMR_state.asked = Object.create(null);
         if (!KMR_started) KMR_state.notified = KMR_CORE.baselineNotified(KMR_records, KMR_today);
         // 再開のとき、知らせ済みと未送信の両方はそのまま残す
         KMR_state.lastDone = KMR_today;
@@ -1008,16 +1167,17 @@ var KMR_APP = (function () {
     try {
       var KMR_book = SpreadsheetApp.openById(KMR_BOOK_ID), KMR_day = KMR_CORE.sendDay(KMR_today, KMR_holidays(KMR_book));
       if (!KMR_day.send) KMR_lines.push('本番では送らない日：' + KMR_day.reason);
-      var KMR_state = KMR_loadState();
+      var KMR_state = KMR_loadState(), KMR_marker = KMR_readSending();
+      if (KMR_marker) KMR_lines.push('前の回の送れたか分からない知らせ ' + KMR_marker.items.length + ' 件（送り直しません）');
       if (KMR_state.lastDone === KMR_today) KMR_lines.push('今日の分はもう済んでいます');
       var KMR_records = KMR_readRecords(KMR_book), KMR_dup = KMR_CORE.duplicateCodes(KMR_records);
       var KMR_dupRows = KMR_records.filter(function (KMR_r) { return KMR_r.status === '稼働中' && KMR_dup.indexOf(KMR_r.code) >= 0; }).length;
       KMR_lines.push('同じコードの稼働中の行：' + KMR_dupRows + '行（' + KMR_dup.length + 'コード）', '空のコードの稼働中の行：' + KMR_CORE.countEmptyCodes(KMR_records) + '行');
       var KMR_people = KMR_CORE.parsePeople(KMR_sheet(KMR_book, '週次_担当者').getDataRange().getDisplayValues());
-      var KMR_built = KMR_build(KMR_records, KMR_people, KMR_state, KMR_today);
+      var KMR_built = KMR_build(KMR_records, KMR_people, KMR_state, KMR_today, KMR_marker);
       if (!KMR_built.messages.length) KMR_lines.push('対象：なし');
       KMR_built.messages.forEach(function (KMR_message, KMR_i) { KMR_lines.push('----- 文面 ' + (KMR_i + 1) + ' -----', KMR_message); });
-    } catch (KMR_e) { KMR_lines.push('文面を作れませんでした。見出し・担当者の表・記録を確かめてください'); }
+    } catch (KMR_e) { KMR_lines.push(KMR_buildReason(KMR_e, '文面を作れませんでした。見出し・担当者の表・記録を確かめてください')); }
     return KMR_log(KMR_lines.join('\n'));
   }
 
