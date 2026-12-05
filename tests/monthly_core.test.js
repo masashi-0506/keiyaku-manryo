@@ -319,12 +319,12 @@ test('POST上限は分割後に数え、20件は成功・21件は例外', () => 
   assert.throws(()=>C.monthlyUnits(many,MONTH,URL),/上限20.*21/);
 });
 
-test('計算だけで動き、入力を変更せず、版は1.0.0のまま', () => {
+test('計算だけで動き、入力を変更せず、版は1.1.0', () => {
   const rows = largeRows(3,1000), ps = people(), before = JSON.stringify({rows,ps});
   const selected = select(rows), selectedBefore = JSON.stringify(selected);
   const gs = C.monthlyGroup(selected.items,ps), groupsBefore = JSON.stringify(gs);
   C.monthlyUnits(gs,MONTH,URL); C.monthlyWindow('2027-01-05','');
   assert.equal(JSON.stringify({rows,ps}),before);
   assert.equal(JSON.stringify(selected),selectedBefore); assert.equal(JSON.stringify(gs),groupsBefore);
-  assert.equal(loadGs().KMR_VERSION,'1.0.0');
+  assert.equal(loadGs().KMR_VERSION,'1.1.0');
 });
