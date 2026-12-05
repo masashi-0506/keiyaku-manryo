@@ -292,13 +292,258 @@ var KMR_CORE = (function () {
     return { send: true, reason: '' };
   }
 
+  /** 毎月用だけ担当営業も必須にする。今の見出しの組は変えない */
+  function KMR_monthlyFindColumns(KMR_header) {
+    var KMR_cols = KMR_findColumns(KMR_header);
+    var KMR_keys = KMR_header.map(function (KMR_h) { return KMR_text(KMR_h).replace(/\s+/g, ''); });
+    var KMR_i = KMR_keys.indexOf('担当営業');
+    if (KMR_i < 0) throw new Error('毎月用の見出しが見つかりません');
+    if (KMR_keys.lastIndexOf('担当営業') !== KMR_i) throw new Error('毎月用の見出しが2つ以上あります');
+    KMR_cols.sales = KMR_i;
+    return KMR_cols;
+  }
+
+  /** 毎月用は、空の満了日と読めない満了日を区別して残す */
+  function KMR_monthlyToRecords(KMR_values, KMR_displays, KMR_cols, KMR_firstRow) {
+    var KMR_out = [];
+    KMR_values.forEach(function (KMR_v, KMR_i) {
+      var KMR_r = KMR_toRecords([KMR_v], [KMR_displays[KMR_i]], KMR_cols, KMR_firstRow + KMR_i)[0];
+      if (!KMR_r) return;
+      KMR_r.sales = KMR_text(KMR_displays[KMR_i][KMR_cols.sales]);
+      KMR_r.endInvalid = !!KMR_text(KMR_v[KMR_cols.end]) && !KMR_r.endYmd;
+      KMR_out.push(KMR_r);
+    });
+    return KMR_out;
+  }
+
+  /** 月は YYYY-MM で受ける。暦の計算は実行環境の時差に左右されない */
+  function KMR_monthlyFirst(KMR_month) {
+    if (!/^\d{4}-\d{2}$/.test(KMR_month) || KMR_parseDate(KMR_month + '-01') !== KMR_month + '-01') {
+      throw new Error('毎月用の年月が正しくありません');
+    }
+    return KMR_month + '-01';
+  }
+  function KMR_monthlyNextDay(KMR_day) {
+    return new Date(Date.parse(KMR_day + 'T00:00:00Z') + KMR_DAY).toISOString().slice(0, 10);
+  }
+
+  /** 国民の祝日が日曜なら、その後で国民の祝日でない最初の日も除く */
+  function KMR_monthlySendDay(KMR_today, KMR_holidaysText) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(KMR_today) || KMR_parseDate(KMR_today) !== KMR_today) throw new Error('毎月用の日付が正しくありません');
+    var KMR_base = KMR_sendDay(KMR_today, KMR_holidaysText);
+    if (!KMR_base.send) return KMR_base;
+    var KMR_year = KMR_today.slice(0, 4);
+    var KMR_fixed = ['01-01', '01-02', '01-03', '05-03', '05-04', '05-05', '11-03'].map(function (KMR_s) { return KMR_year + '-' + KMR_s; });
+    if (KMR_fixed.indexOf(KMR_today) >= 0) return { send: false, reason: '毎月用の休日' };
+    // 正月休みの1/2・1/3は祝日ではない。土日・会社の休みも振替の計算には使わない
+    var KMR_national = ['01-01', '05-03', '05-04', '05-05', '11-03'].map(function (KMR_s) { return KMR_year + '-' + KMR_s; });
+    var KMR_substitutes = [];
+    KMR_national.forEach(function (KMR_day) {
+      if (new Date(KMR_day + 'T00:00:00Z').getUTCDay() !== 0) return;
+      var KMR_next = KMR_monthlyNextDay(KMR_day);
+      while (KMR_national.indexOf(KMR_next) >= 0) {
+        KMR_next = KMR_monthlyNextDay(KMR_next);
+      }
+      KMR_substitutes.push(KMR_next);
+    });
+    return KMR_substitutes.indexOf(KMR_today) >= 0 ? { send: false, reason: '毎月用の振替休日' } : { send: true, reason: '' };
+  }
+
+  /** 最初の5日と暦の期間を返す。休みの日には期間内でも送らない */
+  function KMR_monthlyWindow(KMR_today, KMR_holidaysText) {
+    var KMR_month = KMR_today.slice(0, 7), KMR_day = KMR_monthlyFirst(KMR_month), KMR_days = [];
+    var KMR_todaySend = KMR_monthlySendDay(KMR_today, KMR_holidaysText).send;
+    while (KMR_day.slice(0, 7) === KMR_month && KMR_days.length < 5) {
+      if (KMR_monthlySendDay(KMR_day, KMR_holidaysText).send) KMR_days.push(KMR_day);
+      KMR_day = KMR_monthlyNextDay(KMR_day);
+    }
+    // 会社の休みが多く5日ない月も、実在する最後の送る日までとする
+    var KMR_first = KMR_days[0] || '', KMR_last = KMR_days[KMR_days.length - 1] || '';
+    var KMR_inPeriod = !!KMR_first && KMR_today >= KMR_first && KMR_today <= KMR_last;
+    return { days: KMR_days, first: KMR_first, last: KMR_last, inPeriod: KMR_inPeriod, send: KMR_inPeriod && KMR_todaySend };
+  }
+
+  function KMR_monthlySecondFriday(KMR_month) {
+    var KMR_first = KMR_monthlyFirst(KMR_month);
+    var KMR_weekday = new Date(KMR_first + 'T00:00:00Z').getUTCDay();
+    return KMR_month + '-' + String(8 + (5 - KMR_weekday + 7) % 7).padStart(2, '0');
+  }
+
+  /** ACの答えにかかわらず月末までを選ぶ。同名の判定は対象全体で行う */
+  function KMR_monthlySelect(KMR_records, KMR_month) {
+    var KMR_first = KMR_monthlyFirst(KMR_month), KMR_items = [], KMR_invalid = 0, KMR_counts = Object.create(null);
+    KMR_records.forEach(function (KMR_r) {
+      if (KMR_text(KMR_r.status) !== '稼働中' || KMR_text(KMR_r.planned)) return;
+      var KMR_end = KMR_parseDate(KMR_r.endYmd);
+      if (!KMR_end) {
+        if (KMR_r.endInvalid || KMR_text(KMR_r.endYmd)) KMR_invalid++;
+        return;
+      }
+      if (KMR_end.slice(0, 7) > KMR_month) return;
+      var KMR_copy = Object.assign({}, KMR_r, { endYmd: KMR_end });
+      KMR_items.push({ record: KMR_copy, overdue: KMR_end < KMR_first, duplicateName: false });
+      var KMR_name = KMR_text(KMR_r.name);
+      KMR_counts[KMR_name] = (KMR_counts[KMR_name] || 0) + 1;
+    });
+    KMR_items.forEach(function (KMR_t) { KMR_t.duplicateName = KMR_counts[KMR_text(KMR_t.record.name)] > 1; });
+    return { items: KMR_items, invalidEndCount: KMR_invalid };
+  }
+
+  /** 毎月用は番号を修復しない。有効な同名・部長の数は番号なしも含めて確かめる */
+  function KMR_monthlyParsePeople(KMR_values) {
+    var KMR_people = KMR_values.slice(1).filter(function (KMR_r) { return KMR_text(KMR_r[0]); }).map(function (KMR_r) {
+      var KMR_id = KMR_text(KMR_r[2]);
+      if (KMR_id && !/^[1-9]\d*$/.test(KMR_id)) throw new Error('毎月用の担当者番号が正しくありません');
+      return { name: KMR_text(KMR_r[0]), key: KMR_normalizeName(KMR_r[0]), role: KMR_text(KMR_r[1]),
+        id: KMR_id, enabled: KMR_r[4] === true || KMR_text(KMR_r[4]).toUpperCase() === 'TRUE' };
+    });
+    KMR_monthlyValidatePeople(KMR_people);
+    return KMR_people;
+  }
+  function KMR_monthlyValidatePeople(KMR_people) {
+    var KMR_counts = Object.create(null), KMR_managers = 0;
+    KMR_people.forEach(function (KMR_p) {
+      if (KMR_p.id && !/^[1-9]\d*$/.test(KMR_p.id)) throw new Error('毎月用の担当者番号が正しくありません');
+      if (!KMR_p.enabled) return;
+      var KMR_key = KMR_normalizeName(KMR_p.name);
+      KMR_counts[KMR_key] = (KMR_counts[KMR_key] || 0) + 1;
+      if (KMR_counts[KMR_key] > 1) throw new Error('毎月用の有効な同名担当者が2人以上います');
+      if (KMR_p.role === '部長') {
+        KMR_managers++;
+        if (!KMR_p.id) throw new Error('毎月用の部長番号がありません');
+      }
+    });
+    if (KMR_managers !== 1) throw new Error('毎月用の有効な部長の人数が正しくありません：' + KMR_managers);
+  }
+
+  function KMR_monthlyCompare(KMR_a, KMR_b) {
+    var KMR_ar = KMR_a.record, KMR_br = KMR_b.record;
+    if (KMR_ar.endYmd !== KMR_br.endYmd) return KMR_ar.endYmd < KMR_br.endYmd ? -1 : 1;
+    var KMR_ac = KMR_text(KMR_ar.company), KMR_bc = KMR_text(KMR_br.company);
+    return KMR_ac < KMR_bc ? -1 : KMR_ac > KMR_bc ? 1 : KMR_ar.row - KMR_br.row;
+  }
+
+  /** 担当者の番号ごとに1組。部長に通常の担当分がある場合も不明の段を同じ組へ足す */
+  function KMR_monthlyGroup(KMR_items, KMR_people) {
+    KMR_monthlyValidatePeople(KMR_people);
+    var KMR_active = KMR_people.filter(function (KMR_p) { return KMR_p.enabled && KMR_p.id; });
+    var KMR_byKey = Object.create(null), KMR_byId = Object.create(null), KMR_groups = [];
+    KMR_active.forEach(function (KMR_p) { KMR_byKey[KMR_normalizeName(KMR_p.name)] = KMR_p; });
+    var KMR_manager = KMR_active.filter(function (KMR_p) { return KMR_p.role === '部長'; })[0];
+    function KMR_add(KMR_person, KMR_name, KMR_item, KMR_unknown) {
+      if (!KMR_byId[KMR_person.id]) {
+        KMR_byId[KMR_person.id] = { person: KMR_person, displayName: KMR_name, items: [] };
+      }
+      var KMR_g = KMR_byId[KMR_person.id];
+      if (!KMR_unknown && !KMR_g.displayName) KMR_g.displayName = KMR_name;
+      KMR_g.items.push(Object.assign({}, KMR_item, { unknown: KMR_unknown }));
+    }
+    KMR_items.forEach(function (KMR_t) {
+      var KMR_seen = Object.create(null), KMR_found = false;
+      [KMR_t.record.sales, KMR_t.record.sm].forEach(function (KMR_name) {
+        var KMR_p = KMR_byKey[KMR_normalizeName(KMR_name)];
+        if (!KMR_p || KMR_seen[KMR_p.id]) return;
+        KMR_seen[KMR_p.id] = true; KMR_found = true;
+        KMR_add(KMR_p, KMR_text(KMR_name), KMR_t, false);
+      });
+      if (!KMR_found) KMR_add(KMR_manager, '', KMR_t, true);
+    });
+    KMR_active.forEach(function (KMR_p) {
+      var KMR_g = KMR_byId[KMR_p.id];
+      if (KMR_g && KMR_groups.indexOf(KMR_g) < 0) {
+        KMR_g.items.sort(KMR_monthlyCompare);
+        KMR_groups.push(KMR_g);
+      }
+    });
+    return KMR_groups;
+  }
+
+  /** 設計書6.の文。部分を渡した場合も、説明・期限・結びを毎回付ける */
+  function KMR_monthlyBuildBody(KMR_group, KMR_month, KMR_sheetUrl, KMR_part, KMR_total) {
+    var KMR_deadline = KMR_dateLabel(KMR_monthlySecondFriday(KMR_month), false);
+    if (!KMR_group.items.length) return '';
+    var KMR_normal = KMR_group.items.filter(function (KMR_t) { return !KMR_t.unknown; });
+    var KMR_unknown = KMR_group.items.filter(function (KMR_t) { return KMR_t.unknown; });
+    var KMR_intro = '派遣スタッフマスタで、契約更新の手続きが終わっていない方の一覧です。';
+    KMR_intro += KMR_normal.length ? KMR_group.displayName + 'さんが担当営業か担当SMの方を載せています。' : '担当営業・担当SMが空か、担当者の表に無い方です。';
+    var KMR_lines = [
+      '【重要！】契約更新の手続きのお願い（期限 ' + KMR_deadline + '）' + (KMR_total > 1 ? '（' + KMR_part + '/' + KMR_total + '）' : ''),
+      KMR_intro,
+      KMR_deadline + '（金）までに、1人ずつ次のどちらかをしてください。',
+      '・続ける方 → J列「契約満了日」を、新しい満了日に直す',
+      '・終わる方 → M列「退職予定日」を入れる'
+    ];
+    function KMR_section(KMR_items, KMR_heading, KMR_explanation) {
+      if (!KMR_items.length) return;
+      KMR_lines.push('', KMR_heading + '（' + KMR_items.length + '人）');
+      if (KMR_explanation) KMR_lines.push(KMR_explanation);
+      KMR_items.slice().sort(KMR_monthlyCompare).forEach(function (KMR_t) {
+        var KMR_r = KMR_t.record;
+        KMR_lines.push('・' + KMR_r.name + 'さん｜' + KMR_r.company + '｜満了 ' + KMR_dateLabel(KMR_r.endYmd, KMR_r.endYmd.slice(0, 4) !== KMR_month.slice(0, 4)) +
+          '｜営業 ' + KMR_text(KMR_r.sales) + '・SM ' + KMR_text(KMR_r.sm) + (KMR_text(KMR_r.ac) ? '｜確認：' + KMR_text(KMR_r.ac) : '') +
+          (KMR_t.duplicateName ? '｜スタッフコード ' + KMR_text(KMR_r.code) + '（同じお名前の行が2つあります）' : ''));
+      });
+    }
+    KMR_section(KMR_normal.filter(function (KMR_t) { return KMR_t.overdue; }), '■ 満了日が過ぎている方',
+      '満了日を過ぎたまま「稼働中」になっています。更新したのに満了日を直していない方は、新しい満了日に直してください。');
+    KMR_section(KMR_normal.filter(function (KMR_t) { return !KMR_t.overdue; }), '■ ' + Number(KMR_month.slice(5)) + '月に満了の方', '');
+    KMR_section(KMR_unknown, '■ 担当営業・担当SMが分からない方', KMR_normal.length ? '担当営業・担当SMが空か、担当者の表に無い方です。' : '');
+    KMR_lines.push('', 'シート：' + KMR_sheetUrl, '全員の分が済んだら、このタスクを完了にしてください。', 'このメッセージは、AIが送っています。');
+    return KMR_lines.join('\n');
+  }
+
+  /** 本文全体をUTF-8で測る。部分数の桁が増えたら、その数字を使って分け直す */
+  function KMR_monthlySplit(KMR_group, KMR_month, KMR_sheetUrl) {
+    if (!KMR_group.items.length) return [];
+    function KMR_body(KMR_items, KMR_part, KMR_total) {
+      return KMR_monthlyBuildBody({ person: KMR_group.person, displayName: KMR_group.displayName, items: KMR_items }, KMR_month, KMR_sheetUrl, KMR_part, KMR_total);
+    }
+    var KMR_items = KMR_group.items.slice().sort(function (KMR_a, KMR_b) {
+      var KMR_aSection = KMR_a.unknown ? 2 : KMR_a.overdue ? 0 : 1;
+      var KMR_bSection = KMR_b.unknown ? 2 : KMR_b.overdue ? 0 : 1;
+      return KMR_aSection - KMR_bSection || KMR_monthlyCompare(KMR_a, KMR_b);
+    });
+    var KMR_whole = KMR_body(KMR_items, 1, 1);
+    if (KMR_utf8Length(KMR_whole) <= 20000) return [{ id: KMR_group.person.id, part: 1, total: 1, body: KMR_whole }];
+    var KMR_total = 2, KMR_parts;
+    do {
+      KMR_parts = [];
+      var KMR_current = [];
+      KMR_items.forEach(function (KMR_t) {
+        var KMR_trial = KMR_current.concat([KMR_t]);
+        if (KMR_utf8Length(KMR_body(KMR_trial, KMR_parts.length + 1, KMR_total)) <= 20000) { KMR_current = KMR_trial; return; }
+        if (KMR_current.length) KMR_parts.push(KMR_current);
+        KMR_current = [KMR_t];
+        if (KMR_utf8Length(KMR_body(KMR_current, KMR_parts.length + 1, KMR_total)) > 20000) throw new Error('毎月用の1行分の文面が長すぎます');
+      });
+      if (KMR_current.length) KMR_parts.push(KMR_current);
+      if (KMR_parts.length === KMR_total) break;
+      KMR_total = KMR_parts.length;
+    } while (true);
+    return KMR_parts.map(function (KMR_items, KMR_i) {
+      return { id: KMR_group.person.id, part: KMR_i + 1, total: KMR_total, body: KMR_body(KMR_items, KMR_i + 1, KMR_total) };
+    });
+  }
+
+  /** 全員分を分け終えてからPOST数を確かめる。送信や記録はしない */
+  function KMR_monthlyUnits(KMR_groups, KMR_month, KMR_sheetUrl) {
+    var KMR_units = [];
+    KMR_groups.forEach(function (KMR_g) { KMR_units = KMR_units.concat(KMR_monthlySplit(KMR_g, KMR_month, KMR_sheetUrl)); });
+    if (KMR_units.length > 20) throw new Error('毎月用の送る単位が上限20を超えました：' + KMR_units.length);
+    return KMR_units;
+  }
+
   return {
     findColumns: KMR_findColumns, parseDate: KMR_parseDate, toRecords: KMR_toRecords,
     daysBetween: KMR_daysBetween, milestoneOf: KMR_milestoneOf, selectMilestones: KMR_selectMilestones,
     baselineNotified: KMR_baselineNotified, selectAsks: KMR_selectAsks,
     duplicateCodes: KMR_duplicateCodes, countEmptyCodes: KMR_countEmptyCodes,
     normalizeName: KMR_normalizeName, parsePeople: KMR_parsePeople, groupBySm: KMR_groupBySm,
-    buildMessage: KMR_buildMessage, splitMessages: KMR_splitMessages, sendDay: KMR_sendDay
+    buildMessage: KMR_buildMessage, splitMessages: KMR_splitMessages, sendDay: KMR_sendDay,
+    monthlyFindColumns: KMR_monthlyFindColumns, monthlyToRecords: KMR_monthlyToRecords,
+    monthlySendDay: KMR_monthlySendDay, monthlyWindow: KMR_monthlyWindow, monthlySecondFriday: KMR_monthlySecondFriday,
+    monthlySelect: KMR_monthlySelect, monthlyParsePeople: KMR_monthlyParsePeople, monthlyGroup: KMR_monthlyGroup,
+    monthlyBuildBody: KMR_monthlyBuildBody, monthlySplit: KMR_monthlySplit, monthlyUnits: KMR_monthlyUnits
   };
 })();
 
