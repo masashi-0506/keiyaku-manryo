@@ -81,7 +81,8 @@ for(const s of [state({snapshot:{bad:'bad'}}),state({notified:{'dummy|2026-12-31
   const {g,ctx}=setup();assert.throws(()=>ctx.KMR_APP.saveState(s));assert.deepEqual(g.propWrites,[]);
 });
 test('空の新形式でも開始済みと判定する C-14',()=>{
-  const {g,ctx}=setup();g.sheets['派遣スタッフマスタ'].getRange(4,10).setValue('2026/12/05');ctx.KMR_APP.saveState(state({snapshot:{},lastDone:''}));ctx.KMR_start();
+  const {g,ctx}=setup();g.sheets['派遣スタッフマスタ'].getRange(4,10).setValue('2026/12/05');ctx.KMR_APP.saveState(state({snapshot:{},lastDone:''}));g.propWrites.length=0;const before={...g.scriptProps};
+  assert.throws(()=>ctx.KMR_start(),/再開は KMR_resume を使ってください/);assert.deepEqual(g.scriptProps,before);assert.deepEqual(g.propWrites,[]);assert.deepEqual(g.triggerOps,[]);
   assert.deepEqual(plain(ctx.KMR_APP.loadState().notified),{});
 });
 test('HEADの切り替え失敗では前の確定した記録を読む',()=>{

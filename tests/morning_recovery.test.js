@@ -223,11 +223,12 @@ test('1.1.0の記録をそのまま読み、通常日はsaveStateが1回で文�
   ctx.KMR_run();assert.equal(normal(g).length,1);assert.equal(normal(g)[0].body,preview);
   assert.equal(g.propWrites.filter(keys=>keys.includes('KMR_STATE_HEAD')).length,1);
   assert.deepEqual(g.propWrites.filter(keys=>keys.includes('KMR_SENDING') || keys.includes('KMR_STATE_HEAD')).map(keys=>keys.includes('KMR_STATE_HEAD')?'saveState':keys[0]),['KMR_SENDING','saveState','KMR_SENDING']);
-  assert.equal(read(ctx).lastDone,'2026-12-01');assert.equal(ctx.KMR_VERSION,'1.3.0');
+  assert.equal(read(ctx).lastDone,'2026-12-01');assert.equal(ctx.KMR_VERSION,'1.3.1');
 });
 
-test('開始で控えを作り直すとaskedも空になる',()=>{
-  const {g,ctx}=setup();seed(g,ctx,{asked:{[key]:true}});ctx.KMR_start();assert.deepEqual(plain(read(ctx).asked),{});
+test('開始済みのstartは止まりaskedも控えも残す',()=>{
+  const {g,ctx}=setup();seed(g,ctx,{snapshot:{sample1:'2026-11-30'},asked:{[key]:true}});const before={...g.scriptProps};assert.throws(()=>ctx.KMR_start(),/再開は KMR_resume を使ってください/);assert.deepEqual(plain(read(ctx).asked),{[key]:true});
+  assert.deepEqual(g.scriptProps,before);assert.deepEqual(g.propWrites,[]);assert.deepEqual(g.triggerOps,[]);assert.deepEqual(plain(read(ctx).snapshot),{sample1:'2026-11-30'});
   assert.ok(g.scriptProps.KMR_STATE_HEAD); assert.equal(g.scriptProps.KMR_ASKED_0,undefined);
 });
 

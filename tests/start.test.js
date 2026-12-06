@@ -27,8 +27,8 @@ test('approveMembers はAI業務通知がいない・参加者が空/不正/500�
     assert.throws(()=>ctx.KMR_approveMembers(),e=>!/見本|○○工業/.test(e.message));unchanged(g,b);
   }
 });
-test('approveMembers と start は m44468008 以外の実行なら何も変えない',()=>{
-  for(const handler of ['KMR_approveMembers','KMR_start']){
+test('approveMembers と start と resume は m44468008 以外の実行なら何も変えない',()=>{
+  for(const handler of ['KMR_approveMembers','KMR_start','KMR_resume']){
     const {g,ctx}=setup({email:'sample@example.invalid'});oldTrigger(g,'KMR_run');const b=before(g);
     assert.throws(()=>ctx[handler](),/m44468008/);unchanged(g,b);assert.equal(g.requests.length,0);
   }
@@ -57,17 +57,17 @@ test('start は前のKMRの予約だけを消して作り直し、ほかの予�
   keep.forEach(t=>assert.ok(g.triggers.includes(t)));assert.equal(g.triggers.filter(t=>t.handler==='KMR_run').length,1);assert.equal(g.triggers.filter(t=>t.handler==='KMR_onEdit').length,1);
   assert.deepEqual(g.triggerOps.slice(0,3).map(x=>x[0]),['削除','削除','削除']);
 });
-test('止めて再開しても知らせ済み・未送信の両方を残し、控えと済んだ日だけを直す',()=>{
+test('止めてresumeで再開しても知らせ済み・未送信・控え・済んだ日をすべて残す',()=>{
   const {g,ctx}=setup({today:'2026-12-10'});
   const saved=state({snapshot:{a00001:'2026-11-30',old:'2026-10-01'},notified:{'a00001|2026-12-31':14},pendingResets:{'a00001|2026-12-31':true},pendingAsks:{'a00003|2027-03-31':true},lastDone:'2026-12-01'});
-  seed(g,ctx,saved);oldTrigger(g,'KMR_run');oldTrigger(g,'KMR_onEdit');ctx.KMR_stop();ctx.KMR_start();
-  const s=plain(ctx.KMR_APP.loadState());assert.deepEqual(s.notified,saved.notified);assert.deepEqual(s.pendingResets,saved.pendingResets);assert.deepEqual(s.pendingAsks,saved.pendingAsks);assert.equal(s.snapshot.a00001,'2026-12-31');assert.equal(s.snapshot.old,undefined);assert.equal(s.lastDone,'2026-12-10');
+  seed(g,ctx,saved);oldTrigger(g,'KMR_run');oldTrigger(g,'KMR_onEdit');ctx.KMR_stop();ctx.KMR_resume();
+  const s=plain(ctx.KMR_APP.loadState());assert.deepEqual(s.notified,saved.notified);assert.deepEqual(s.pendingResets,saved.pendingResets);assert.deepEqual(s.pendingAsks,saved.pendingAsks);assert.deepEqual(s.snapshot,saved.snapshot);assert.equal(s.lastDone,saved.lastDone);assert.deepEqual(g.propWrites,[]);
 });
-test('同じ日にstartをやり直しても知らせ済みの区切りを変えない',()=>{
-  const {g,ctx}=setup();ctx.KMR_start();const s=plain(ctx.KMR_APP.loadState());ctx.KMR_start();
+test('同じ日にstartをやり直すと止まり、記録と予約を変えない',()=>{
+  const {g,ctx}=setup();ctx.KMR_start();const s=plain(ctx.KMR_APP.loadState());g.propWrites.length=0;g.triggerOps.length=0;const b=before(g);assert.throws(()=>ctx.KMR_start(),/再開は KMR_resume を使ってください/);unchanged(g,b);
   assert.deepEqual(plain(ctx.KMR_APP.loadState()),s);assert.equal(g.triggers.length,2);
 });
-test('開始前の確かめがだめなら、既存の記録・認めた一覧・予約を何も変えない',()=>{
+test('開始・再開前の確かめがだめなら、記録・認めた一覧・予約を何も変えない',()=>{
   const failMembers=(room,body,code=200)=>({http:url=>url.endsWith('/rooms/'+room+'/members')?{code,body}:undefined});
   const cases=[{noToken:true},{meId:999},{http:url=>url.endsWith('/me')?{code:500,body:'見本 太郎 ○○工業'}:undefined},
     {notMemberOf:'372792909'},{notMemberOf:'450349792'},{noApproval:true},
@@ -77,10 +77,10 @@ test('開始前の確かめがだめなら、既存の記録・認めた一覧�
     {scriptProps:{CHATWORK_ERROR_ROOM_ID:'番号でない'}},{bookId:'sample-other-book'},
     {renameHeader:['契約満了日','別の欄']}, {head:[...HEAD,'契約満了日']},
   ];
-  for(const opts of cases){
-    const {g,ctx}=setup(opts);seed(g,ctx,{snapshot:{a00001:'2026-11-30'},notified:{'a00001|2026-12-31':30},lastDone:'2026-11-30'});
+  for(const opts of cases) for(const [handler,started] of [['KMR_start',false],['KMR_start',true],['KMR_resume',true]]){
+    const {g,ctx}=setup(opts);if(started)seed(g,ctx,{snapshot:{a00001:'2026-11-30'},notified:{'a00001|2026-12-31':30},lastDone:'2026-11-30'});
     oldTrigger(g,'WKM_tick');oldTrigger(g,'KMR_run');oldTrigger(g,'KMR_onEdit');const b=before(g);
-    assert.throws(()=>ctx.KMR_start(),e=>!/見本|○○工業/.test(e.message));unchanged(g,b);
+    assert.throws(()=>ctx[handler](),e=>!/見本|○○工業/.test(e.message));unchanged(g,b);
   }
 });
 test('まだ記録がないときも、確認失敗では何も作らない',()=>{
@@ -100,8 +100,8 @@ test('エラーのルームだけは設定に従い、送り先ルームの設�
   const {g,ctx}=setup({scriptProps:{KMR_ROOM_ID:'999',CHATWORK_ERROR_ROOM_ID:'888'}});ctx.KMR_start();
   assert.ok(g.requests.some(r=>r.url.endsWith('/rooms/888/members')));assert.ok(!g.requests.some(r=>r.url.includes('/999/')));
 });
-test('札が取れないときは認める・始める・止めるのどれも何も変えない',()=>{
-  for(const handler of ['KMR_approveMembers','KMR_start','KMR_stop']){
+test('札が取れないときは認める・始める・再開する・止めるのどれも何も変えない',()=>{
+  for(const handler of ['KMR_approveMembers','KMR_start','KMR_resume','KMR_stop']){
     const {g,ctx}=setup({lockBusy:true});oldTrigger(g,'KMR_run');const b=before(g);assert.throws(()=>ctx[handler](),/ほかの動き|札/);unchanged(g,b);
   }
 });

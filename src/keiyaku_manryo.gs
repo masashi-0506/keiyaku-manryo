@@ -4,7 +4,7 @@
  * 毎朝、契約満了の区切りと未送信の知らせを担当SMへ送る。
  * マスタに書くのは、満了日を1セル直したときの確認欄だけ。
  */
-var KMR_VERSION = '1.3.0';
+var KMR_VERSION = '1.3.1';
 var KMR_CORE = (function () {
   'use strict';
 
@@ -1198,13 +1198,13 @@ var KMR_APP = (function () {
         var KMR_state = KMR_loadState();
         var KMR_started = KMR_sp().getProperty('KMR_STATE_HEAD') !== null || KMR_sp().getProperty('KMR_SNAPSHOT_COUNT') !== null || !!KMR_state.lastDone ||
           Object.keys(KMR_PARTS).some(function (KMR_kind) { return Object.keys(KMR_state[KMR_kind]).length > 0; });
+        if (KMR_started) { KMR_reason = '再開は KMR_resume を使ってください'; throw new Error('開始済みです'); }
         var KMR_today = KMR_CORE.parseDate(new Date());
         var KMR_snapshot = Object.create(null);
         KMR_uniqueActive(KMR_records).forEach(function (KMR_r) { KMR_snapshot[KMR_r.code] = KMR_r.endYmd; });
         KMR_state.snapshot = KMR_snapshot;
         KMR_state.asked = Object.create(null);
-        if (!KMR_started) KMR_state.notified = KMR_CORE.baselineNotified(KMR_records, KMR_today);
-        // 再開のとき、知らせ済みと未送信の両方はそのまま残す
+        KMR_state.notified = KMR_CORE.baselineNotified(KMR_records, KMR_today);
         KMR_state.lastDone = KMR_today;
         var KMR_check = KMR_checkMembers();
         if (!KMR_check.ok) { KMR_reason = KMR_check.reason; throw new Error('顔ぶれを確かめられません'); }
@@ -1216,6 +1216,41 @@ var KMR_APP = (function () {
         ScriptApp.newTrigger('KMR_run').timeBased().everyDays(1).atHour(9).inTimezone('Asia/Tokyo').create();
         ScriptApp.newTrigger('KMR_onEdit').forSpreadsheet(KMR_book).onEdit().create();
         return KMR_log('予約を2つ作りました（毎日9時台と、満了日を1セル直したとき）。今日は送らず、次の平日から確かめます');
+      } catch (KMR_e) { throw new Error('【契約満了の知らせ】' + KMR_reason); }
+    });
+  }
+  /** 確かめたあと予約だけを作り直す。記録・印・マスタには書かない */
+  function KMR_resume() {
+    KMR_requireOperator();
+    return KMR_controlLocked(function () {
+      var KMR_reason = '鍵が無いか、AI業務通知の鍵ではありません';
+      try {
+        KMR_token();
+        var KMR_me = KMR_api('get', '/me');
+        if (!KMR_me || KMR_accountId(KMR_me.account_id) !== KMR_AI_ACCOUNT_ID) throw new Error('鍵の持ち主が違います');
+        KMR_reason = '送り先の参加者が読めないか、AI業務通知が入っていません';
+        if (!KMR_hasAi(KMR_readMembers())) throw new Error('送り先にAI業務通知がいません');
+        KMR_reason = 'エラーのルームが読めないか、AI業務通知が入っていません';
+        var KMR_errorRoom = KMR_sp().getProperty('CHATWORK_ERROR_ROOM_ID') || KMR_ERROR_ROOM_ID;
+        if (!KMR_accountId(KMR_errorRoom) || !KMR_hasAi(KMR_membersOf(KMR_errorRoom))) throw new Error('エラーの送り先を確かめられません');
+        KMR_reason = '稼働人数管理のスプレッドシートで実行してください';
+        var KMR_book = SpreadsheetApp.getActive();
+        if (!KMR_book || KMR_book.getId() !== KMR_BOOK_ID) throw new Error('表が違います');
+        KMR_reason = 'マスタの見出しが無いか、重なっているか、行が読めませんでした';
+        KMR_startRecords(KMR_book);
+        var KMR_check = KMR_checkMembers();
+        if (!KMR_check.ok) { KMR_reason = KMR_check.reason; throw new Error('顔ぶれを確かめられません'); }
+        KMR_reason = '控えと記録が読めませんでした';
+        var KMR_state = KMR_loadState();
+        if (!KMR_state.lastDone) { KMR_reason = '初めて始めるときは KMR_start を使ってください'; throw new Error('済んだ日がありません'); }
+        KMR_reason = '送りの印が読めませんでした';
+        KMR_readSending();
+        // すべての確認が通るまで、前の予約にも触れない
+        KMR_reason = '予約を作れませんでした。もう一度 KMR_resume を動かしてください';
+        KMR_removeTriggers();
+        ScriptApp.newTrigger('KMR_run').timeBased().everyDays(1).atHour(9).inTimezone('Asia/Tokyo').create();
+        ScriptApp.newTrigger('KMR_onEdit').forSpreadsheet(KMR_book).onEdit().create();
+        return KMR_log('予約を2つ作りました（毎日9時台と、満了日を1セル直したとき）。記録と印は変えていません');
       } catch (KMR_e) { throw new Error('【契約満了の知らせ】' + KMR_reason); }
     });
   }
@@ -1578,7 +1613,7 @@ var KMR_APP = (function () {
     });
   }
 
-  return { run: KMR_run, preview: KMR_preview, onEdit: KMR_onEdit, approveMembers: KMR_approveMembers, start: KMR_start, stop: KMR_stop, rollbackPrepare: KMR_rollbackPrepare, loadState: KMR_loadState, saveState: KMR_saveState, checkMembers: KMR_checkMembers,
+  return { run: KMR_run, preview: KMR_preview, onEdit: KMR_onEdit, approveMembers: KMR_approveMembers, start: KMR_start, resume: KMR_resume, stop: KMR_stop, rollbackPrepare: KMR_rollbackPrepare, loadState: KMR_loadState, saveState: KMR_saveState, checkMembers: KMR_checkMembers,
     monthlyRun: KMR_monthlyRun, monthlyPreview: KMR_monthlyPreview, monthlyStart: KMR_monthlyStart, monthlyStop: KMR_monthlyStop,
     monthlyLoadState: KMR_monthlyLoadState, monthlySaveState: KMR_monthlySaveState };
 })();
@@ -1590,6 +1625,7 @@ function KMR_onEdit(KMR_e) { return KMR_APP.onEdit(KMR_e); }
 
 function KMR_approveMembers() { return KMR_APP.approveMembers(); }
 function KMR_start() { return KMR_APP.start(); }
+function KMR_resume() { return KMR_APP.resume(); }
 function KMR_stop() { return KMR_APP.stop(); }
 
 function KMR_monthlyRun() { return KMR_APP.monthlyRun(); }
