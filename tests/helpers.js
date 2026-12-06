@@ -6,9 +6,9 @@ const vm = require('node:vm');
 const GS_FILE = path.join(__dirname, '..', 'src', 'keiyaku_manryo.gs');
 
 // globals：偽の Google の部品（SpreadsheetApp など）。無ければ計算の部分だけ使える
-function loadGs(globals) {
+function loadGs(globals, file = GS_FILE) {
   const ctx = vm.createContext(Object.assign({ console }, globals || {}));
-  vm.runInContext(fs.readFileSync(GS_FILE, 'utf8'), ctx, { filename: 'keiyaku_manryo.gs' });
+  vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: 'keiyaku_manryo.gs' });
   return ctx;
 }
 

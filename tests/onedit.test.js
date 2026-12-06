@@ -154,7 +154,7 @@ test('ACを書かない場合でも、控えの保存失敗はエラーで知ら
   ctx.KMR_onEdit(e); unchanged(g,before); safeError(g,/記録.*しま/);
 });
 test('記録が壊れている場合はACを書く前に止める', () => {
-  const {g,ctx,e}=setup(); g.scriptProps.KMR_SNAPSHOT_0='見本 太郎 ○○工業'; const before=frozen(g);
+  const {g,ctx,e}=setup(); g.scriptProps['KMR_STATE_'+JSON.parse(g.scriptProps.KMR_STATE_HEAD).bank+'_0']='見本 太郎 ○○工業'; const before=frozen(g);
   ctx.KMR_onEdit(e); unchanged(g,before); safeError(g,/記録|控え/);
 });
 test('エラーの知らせも失敗したら、名前なしの例外にし札を返す', () => {

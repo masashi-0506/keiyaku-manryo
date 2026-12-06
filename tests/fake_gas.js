@@ -144,6 +144,8 @@ function fakeGas(opts = {}) {
       },
     },
     Utilities: {
+      DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+      computeDigest: (algorithm, value, charset) => Array.from(require('node:crypto').createHash(algorithm).update(value, charset).digest(), b => b > 127 ? b - 256 : b),
       formatDate: (d, tz, fmt) => {
         if (tz !== 'Asia/Tokyo' || fmt !== 'yyyy-MM-dd') throw new Error('偽の formatDate は Asia/Tokyo の yyyy-MM-dd だけ');
         return jstYmd(d);

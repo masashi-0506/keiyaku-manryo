@@ -47,7 +47,7 @@ test('通常記録の途中書き込み後もsendingが残り、次回に送り�
   let failed=false;
   const {g,ctx}=setup({propertyWrite:(method,values,store,g)=>{
     if (!failed && store==='script' && method==='setProperties' && normal(g).length) {
-      for (const k of ['KMR_SNAPSHOT_COUNT','KMR_NOTIFIED_0','KMR_NOTIFIED_COUNT']) g.scriptProps[k]=values[k];
+      const k=Object.keys(values)[0]; g.scriptProps[k]=values[k];
       failed=true;throw new Error('元の例外');
     }
   }});
@@ -87,9 +87,9 @@ for (const status of ['sending','applied']) {
     putMarker(g,[entry()],status);phases.length=0;ctx.KMR_run();
     assert.equal(normal(g).length,0);assert.equal(errors(g).length,1);assert.equal(read(ctx).notified[key],30);
     assert.equal(g.scriptProps.KMR_SENDING,undefined);
-    assert.deepEqual(phases.map(p=>p.phase),status==='sending'?['setProperties','setProperty','warning','deleteProperty']:['warning','deleteProperty']);
+    assert.deepEqual(phases.filter(p=>p.phase==='warning' || Object.keys(p.values).some(k=>k==='KMR_SENDING' || k==='KMR_STATE_HEAD')).map(p=>p.phase==='warning'?'warning':(p.values.KMR_STATE_HEAD?'HEAD':p.phase)),status==='sending'?['HEAD','setProperty','warning','deleteProperty']:['warning','deleteProperty']);
     const warning=phases.find(p=>p.phase==='warning');assert.equal(JSON.parse(warning.props.KMR_SENDING).status,'applied');
-    assert.equal(JSON.parse(warning.props.KMR_NOTIFIED_0)[key],30);safe(g);
+    assert.equal(loadGs(fakeGas({scriptProps:warning.props}).globals).KMR_APP.loadState().notified[key],30);safe(g);
   });
   test(`残った${status}の警告失敗はappliedを残し、次回は警告だけで反映を繰り返さない`,()=>{
     let warningFail=true;
@@ -221,14 +221,14 @@ test('1.1.0の記録をそのまま読み、通常日はsaveStateが1回で文�
   const {g,ctx}=setup({scriptProps:{KMR_SNAPSHOT_COUNT:'1',KMR_SNAPSHOT_0:'{"sample1":"2026-12-31"}',KMR_NOTIFIED_COUNT:'1',KMR_NOTIFIED_0:'{}',KMR_PENDING_RESETS_COUNT:'1',KMR_PENDING_RESETS_0:'{}',KMR_PENDING_ASKS_COUNT:'1',KMR_PENDING_ASKS_0:'{}',KMR_LAST_DONE:'2026-11-30'}});
   assert.deepEqual(plain(read(ctx).asked),{});const preview=ctx.KMR_preview().split('----- 文面 1 -----\n')[1];
   ctx.KMR_run();assert.equal(normal(g).length,1);assert.equal(normal(g)[0].body,preview);
-  assert.equal(g.propWrites.filter(keys=>keys.includes('KMR_LAST_DONE')).length,1);
-  assert.deepEqual(g.propWrites.map(keys=>keys.includes('KMR_LAST_DONE')?'saveState':keys[0]),['KMR_SENDING','saveState','KMR_SENDING']);
-  assert.equal(read(ctx).lastDone,'2026-12-01');assert.equal(ctx.KMR_VERSION,'1.2.0');
+  assert.equal(g.propWrites.filter(keys=>keys.includes('KMR_STATE_HEAD')).length,1);
+  assert.deepEqual(g.propWrites.filter(keys=>keys.includes('KMR_SENDING') || keys.includes('KMR_STATE_HEAD')).map(keys=>keys.includes('KMR_STATE_HEAD')?'saveState':keys[0]),['KMR_SENDING','saveState','KMR_SENDING']);
+  assert.equal(read(ctx).lastDone,'2026-12-01');assert.equal(ctx.KMR_VERSION,'1.3.0');
 });
 
 test('開始で控えを作り直すとaskedも空になる',()=>{
   const {g,ctx}=setup();seed(g,ctx,{asked:{[key]:true}});ctx.KMR_start();assert.deepEqual(plain(read(ctx).asked),{});
-  assert.equal(g.scriptProps.KMR_ASKED_0,'{}');
+  assert.ok(g.scriptProps.KMR_STATE_HEAD); assert.equal(g.scriptProps.KMR_ASKED_0,undefined);
 });
 
 for (const status of ['sending','applied']) {
@@ -301,9 +301,9 @@ test('1通に収まる重複コードと空コードは従来どおり送る',()
 
 test('askedも8000バイト以下の組に分割し、読み戻しと古い部分の消去ができる',()=>{
   const {g,ctx}=setup(),asked=Object.fromEntries(Array.from({length:600},(_,i)=>['sample'+i+'|2027-03-31',true]));
-  seed(g,ctx,{asked});assert.deepEqual(plain(read(ctx).asked),asked);assert.ok(g.scriptProps.KMR_ASKED_1);
-  for(const [k,v] of Object.entries(g.scriptProps)) if(/^KMR_ASKED_\d+$/.test(k)) assert.ok(Buffer.byteLength(v,'utf8')<=8000);
-  seed(g,ctx);assert.equal(g.scriptProps.KMR_ASKED_1,undefined);assert.deepEqual(plain(read(ctx).asked),{});
+  seed(g,ctx,{asked});assert.deepEqual(plain(read(ctx).asked),asked);assert.ok(Object.keys(g.scriptProps).some(k=>/^KMR_STATE_[AB]_1$/.test(k)));
+  for(const [k,v] of Object.entries(g.scriptProps)) if(/^KMR_STATE_[AB]_\d+$/.test(k)) assert.ok(Buffer.byteLength(v,'utf8')<=8000);
+  seed(g,ctx);assert.ok(!Object.keys(g.scriptProps).some(k=>/^KMR_STATE_[AB]_1$/.test(k)));assert.deepEqual(plain(read(ctx).asked),{});
 });
 
 test('previewはresetsの印だけを除き、同じ印の区切りと聞き直しを残す',()=>{

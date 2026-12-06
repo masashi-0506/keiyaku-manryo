@@ -156,8 +156,8 @@ test('記録は9KBより小さく分割して読み戻し、余った分を消�
   const expected=state({snapshot,notified}); seed(g,ctx,expected);
   assert.deepEqual(plain(ctx.KMR_APP.loadState()),expected);
   Object.entries(g.scriptProps).forEach(([k,v])=>{if(k.startsWith('KMR_'))assert.ok(Buffer.byteLength(v,'utf8')<9000);});
-  assert.ok(Object.keys(g.scriptProps).some(k=>k==='KMR_SNAPSHOT_1'));
-  ctx.KMR_APP.saveState(state()); assert.deepEqual(plain(ctx.KMR_APP.loadState()),state()); assert.equal(g.scriptProps.KMR_SNAPSHOT_1,undefined);
+  assert.ok(Object.keys(g.scriptProps).some(k=>/^KMR_STATE_[AB]_1$/.test(k)));
+  ctx.KMR_APP.saveState(state()); assert.deepEqual(plain(ctx.KMR_APP.loadState()),state()); assert.ok(!Object.keys(g.scriptProps).some(k=>/^KMR_STATE_[AB]_1$/.test(k)));
 });
 test('記録が壊れていたら送らず、初期値として上書きしない', () => {
   const {g,ctx}=setup({scriptProps:{KMR_SNAPSHOT_0:'壊れたJSON',KMR_SNAPSHOT_COUNT:'1'}});
