@@ -130,13 +130,17 @@ test('札が取れないときは30秒まで待ち、書かずログだけにす
   const {g,ctx,e}=setup({lockBusy:true}); const before=frozen(g); ctx.KMR_onEdit(e);
   unchanged(g,before); assert.deepEqual(g.locks,[['取得',30000]]); assert.equal(g.sent.length,0); assert.match(g.logs.join(''),/札|ほかの動き/);
 });
-test('ACに書けなかったらエラーを知らせ、記録は一度も書き換えない', () => {
+test('ACに書けなかったらエラーを知らせ、通常記録は変えず編集の印を残す', () => {
   const {g,ctx,e,sh}=setup(); const get=sh.getRange;
   sh.getRange=(...args)=>{
     const r=get(...args);
     return {...r,setValue(){throw new Error('見本 太郎 ○○工業');}};
   };
-  const before=frozen(g); ctx.KMR_onEdit(e); unchanged(g,before); safeError(g,/AC.*書/); assert.deepEqual(g.locks,[['取得',30000],['返却']]);
+  const before=frozen(g); ctx.KMR_onEdit(e);
+  const mark=g.scriptProps.KMR_EDITING; delete g.scriptProps.KMR_EDITING;
+  assert.equal(frozen(g),before); g.scriptProps.KMR_EDITING=mark;
+  assert.deepEqual(JSON.parse(mark),{checkedAt:0,entries:{'a00001|2027-03-31':{old:'2026-12-31',at:g.globals.Date.now()}}});
+  assert.deepEqual(g.propWrites,[['KMR_EDITING']]); assert.deepEqual(g.writes,[]); safeError(g,/AC.*書/); assert.deepEqual(g.locks,[['取得',30000],['返却']]);
 });
 test('ACを戻せたあとに記録の保存が失敗したら、ACは戻したままエラーを知らせる', () => {
   const {g,ctx,e,sh}=setup(); const before=frozen(g);
@@ -144,7 +148,11 @@ test('ACを戻せたあとに記録の保存が失敗したら、ACは戻した�
   g.globals.PropertiesService.getScriptProperties=()=>({...getProps(),setProperties(){throw new Error('見本 太郎 ○○工業');}});
   ctx.KMR_onEdit(e);
   assert.deepEqual(g.writes,[{sheet:'派遣スタッフマスタ',row:4,column:29,value:'未確認'}]);
-  assert.equal(sh.getRange(4,29).getValue(),'未確認'); assert.equal(frozen(g),before); assert.deepEqual(g.propWrites,[]); safeError(g,/記録.*しま/);
+  assert.equal(sh.getRange(4,29).getValue(),'未確認');
+  const mark=g.scriptProps.KMR_EDITING; delete g.scriptProps.KMR_EDITING;
+  assert.equal(frozen(g),before); g.scriptProps.KMR_EDITING=mark;
+  assert.deepEqual(JSON.parse(mark),{checkedAt:0,entries:{'a00001|2027-03-31':{old:'2026-12-31',at:g.globals.Date.now()}}});
+  assert.deepEqual(g.propWrites,[['KMR_EDITING']]); safeError(g,/記録.*しま/);
   assert.deepEqual(g.locks,[['取得',30000],['返却']]);
 });
 test('ACを書かない場合でも、控えの保存失敗はエラーで知らせる', () => {

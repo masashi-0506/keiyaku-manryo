@@ -223,7 +223,7 @@ test('1.1.0の記録をそのまま読み、通常日はsaveStateが1回で文�
   ctx.KMR_run();assert.equal(normal(g).length,1);assert.equal(normal(g)[0].body,preview);
   assert.equal(g.propWrites.filter(keys=>keys.includes('KMR_STATE_HEAD')).length,1);
   assert.deepEqual(g.propWrites.filter(keys=>keys.includes('KMR_SENDING') || keys.includes('KMR_STATE_HEAD')).map(keys=>keys.includes('KMR_STATE_HEAD')?'saveState':keys[0]),['KMR_SENDING','saveState','KMR_SENDING']);
-  assert.equal(read(ctx).lastDone,'2026-12-01');assert.equal(ctx.KMR_VERSION,'1.3.1');
+  assert.equal(read(ctx).lastDone,'2026-12-01');assert.equal(ctx.KMR_VERSION,'1.3.2');
 });
 
 test('開始済みのstartは止まりaskedも控えも残す',()=>{

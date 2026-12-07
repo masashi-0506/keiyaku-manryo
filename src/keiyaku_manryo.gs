@@ -1,10 +1,10 @@
 /**
- * 契約満了の知らせ v1.3.0
+ * 契約満了の知らせ v1.3.2
  * 計算だけの部分は、Google の部品なしでNodeで試験できる。
  * 毎朝、契約満了の区切りと未送信の知らせを担当SMへ送る。
  * マスタに書くのは、満了日を1セル直したときの確認欄だけ。
  */
-var KMR_VERSION = '1.3.1';
+var KMR_VERSION = '1.3.2';
 var KMR_CORE = (function () {
   'use strict';
 
@@ -906,6 +906,77 @@ var KMR_APP = (function () {
     return KMR_next;
   }
 
+  /** 編集の印にはコード・日付・時刻と引き継ぎの区別だけを残す */
+  function KMR_readEditing() {
+    var KMR_raw = KMR_sp().getProperty('KMR_EDITING');
+    if (KMR_raw === null) return { checkedAt: 0, entries: {} };
+    var KMR_mark = JSON.parse(KMR_raw);
+    if (!KMR_map(KMR_mark) || Object.keys(KMR_mark).sort().join(',') !== 'checkedAt,entries' ||
+        !Number.isSafeInteger(KMR_mark.checkedAt) || KMR_mark.checkedAt < 0 || !KMR_map(KMR_mark.entries)) throw new Error('編集の印が読めません');
+    Object.keys(KMR_mark.entries).forEach(function (KMR_key) {
+      var KMR_entry = KMR_mark.entries[KMR_key];
+      if (KMR_key.lastIndexOf('|') <= 0 || !KMR_ymd(KMR_endOfKey(KMR_key)) || !KMR_map(KMR_entry) ||
+          !KMR_ymd(KMR_entry.old) || !Number.isSafeInteger(KMR_entry.at) || KMR_entry.at < 0 ||
+          Object.keys(KMR_entry).sort().join(',') !== (KMR_entry.handoff === true ? 'at,handoff,old,reason' : 'at,old') ||
+          (KMR_entry.handoff === true && ['duplicate', 'unreadable'].indexOf(KMR_entry.reason) < 0)) throw new Error('編集の印が読めません');
+    });
+    return KMR_mark;
+  }
+  function KMR_writeEditing(KMR_mark) { KMR_sp().setProperty('KMR_EDITING', JSON.stringify(KMR_mark)); }
+  /** 引き継ぎや拾い直しの知らせに失敗しても、ふだんの送りは続ける */
+  function KMR_editingNotice(KMR_body) {
+    try {
+      var KMR_room = KMR_sp().getProperty('CHATWORK_ERROR_ROOM_ID') || KMR_ERROR_ROOM_ID;
+      if (!KMR_accountId(KMR_room)) return false;
+      KMR_api('post', '/rooms/' + KMR_room + '/messages', '【契約満了の知らせ】' + KMR_body);
+      return true;
+    } catch (KMR_e) { return false; }
+  }
+  function KMR_editingHandoff(KMR_code, KMR_reason) {
+    return KMR_editingNotice(KMR_reason === 'unreadable' ?
+      '満了日を直したときの印が読めないため、拾い直しを飛ばしました。確認欄が「未確認」の行と「戻しました」の知らせ（送れていないかもしれません）を確かめてください' :
+      'スタッフコード ' + KMR_code + ' の稼働中の行が2つ以上あるため、満了日を直したときに途中で止まった分を拾い直せません。マスタの重なりを直し、確認欄と「戻しました」の知らせ（送れていないかもしれません）を確かめてください');
+  }
+  /** 控えも進めて保存してから印を片付ける。印をしまえない日は送る前に止める */
+  function KMR_recoverEditing(KMR_book, KMR_records, KMR_state, KMR_runAt) {
+    var KMR_mark;
+    try { KMR_mark = KMR_readEditing(); }
+    catch (KMR_e) {
+      if (KMR_editingHandoff('', 'unreadable')) KMR_writeEditing({ checkedAt: KMR_runAt, entries: {} });
+      return;
+    }
+    if (!Object.keys(KMR_mark.entries).length) return;
+    // 氏名の空欄を含め、稼働中のコードはすべて数える
+    var KMR_sh = KMR_sheet(KMR_book, '派遣スタッフマスタ'), KMR_width = KMR_sh.getLastColumn();
+    var KMR_cols = KMR_CORE.findColumns(KMR_sh.getRange(3, 1, 1, KMR_width).getDisplayValues()[0]);
+    var KMR_counts = Object.create(null), KMR_remaining = Object.create(null), KMR_n = 0;
+    if (KMR_sh.getLastRow() > 3) KMR_sh.getRange(4, 1, KMR_sh.getLastRow() - 3, KMR_width).getDisplayValues().forEach(function (KMR_row) {
+      var KMR_code = String(KMR_row[KMR_cols.code]).trim();
+      if (String(KMR_row[KMR_cols.status]).trim() === '稼働中') KMR_counts[KMR_code] = (KMR_counts[KMR_code] || 0) + 1;
+    });
+    Object.keys(KMR_mark.entries).forEach(function (KMR_key) {
+      var KMR_entry = KMR_mark.entries[KMR_key], KMR_code = KMR_key.slice(0, KMR_key.lastIndexOf('|'));
+      if (KMR_entry.handoff === true) {
+        if (!KMR_editingHandoff(KMR_code, KMR_entry.reason)) KMR_remaining[KMR_key] = KMR_entry;
+        return;
+      }
+      if (KMR_entry.at < KMR_mark.checkedAt) return;
+      if (KMR_counts[KMR_code] > 1) {
+        if (!KMR_editingHandoff(KMR_code, 'duplicate')) KMR_remaining[KMR_key] = { old: KMR_entry.old, at: KMR_entry.at, handoff: true, reason: 'duplicate' };
+        return;
+      }
+      if (KMR_counts[KMR_code] !== 1) return;
+      var KMR_r = KMR_records.filter(function (KMR_item) { return KMR_item.status === '稼働中' && KMR_item.code === KMR_code; })[0];
+      if (!KMR_r || !KMR_r.endYmd || KMR_state.snapshot[KMR_code] !== KMR_entry.old || KMR_r.endYmd === KMR_entry.old || KMR_r.ac !== '未確認') return;
+      KMR_state.snapshot[KMR_code] = KMR_r.endYmd;
+      KMR_state.pendingResets[KMR_code + '|' + KMR_r.endYmd] = true;
+      KMR_n++;
+    });
+    if (KMR_n) KMR_saveState(KMR_state);
+    KMR_writeEditing({ checkedAt: KMR_runAt, entries: KMR_remaining });
+    if (KMR_n) KMR_editingNotice('満了日を直したときの処理が途中で止まっていた分を ' + KMR_n + ' 件拾い直しました（今日「戻しました」の知らせを送ります）');
+  }
+
   /** 印は壊れていたら止める。例外や返事の本文は外へ出さない */
   function KMR_readSending() {
     var KMR_raw = KMR_sp().getProperty('KMR_SENDING');
@@ -974,6 +1045,7 @@ var KMR_APP = (function () {
     return KMR_fallback;
   }
   function KMR_runUnlocked(KMR_today) {
+    var KMR_runAt = Date.now();
     var KMR_reason = '控えと記録か、送りの印が読めませんでした';
     try {
       var KMR_state = KMR_loadState(), KMR_marker = KMR_readSending();
@@ -991,6 +1063,8 @@ var KMR_APP = (function () {
       if (!KMR_check.ok) { KMR_reason = KMR_check.reason; throw new Error('送り先を確かめられませんでした'); }
       KMR_reason = 'マスタの見出しが無いか、重なっているか、行が読めませんでした';
       var KMR_records = KMR_readRecords(KMR_book);
+      KMR_reason = '途中で止まった編集の印か、拾い直した記録をしまえませんでした';
+      KMR_recoverEditing(KMR_book, KMR_records, KMR_state, KMR_runAt);
       KMR_reason = '週次_担当者の表が読めないか、有効な送り先がありません';
       var KMR_people = KMR_CORE.parsePeople(KMR_sheet(KMR_book, '週次_担当者').getDataRange().getDisplayValues());
       KMR_reason = '文面か印を組み立てられませんでした';
@@ -1095,7 +1169,12 @@ var KMR_APP = (function () {
       var KMR_ac = String(KMR_acRange.getValue()).trim();
       var KMR_reset = ['更新する', '更新しない（終了）', '先方と相談中', '本人と相談中'].indexOf(KMR_ac) >= 0;
       if (!KMR_reset && KMR_ac !== '' && KMR_ac !== '未確認') return KMR_log('確認欄が選択肢にない値なので、戻しませんでした');
+      var KMR_editing, KMR_editKey = KMR_code + '|' + KMR_new;
       if (KMR_reset) {
+        KMR_reason = '満了日を直す前の編集の印を読めないか、しまえませんでした';
+        KMR_editing = KMR_readEditing();
+        KMR_editing.entries[KMR_editKey] = { old: KMR_old, at: Date.now() };
+        KMR_writeEditing(KMR_editing);
         KMR_reason = 'AC列の契約更新の確認に書けませんでした';
         // マスタへの書き込みは、この1セルだけ
         KMR_acRange.setValue('未確認');
@@ -1105,6 +1184,10 @@ var KMR_APP = (function () {
       // 空・未確認でも控えは進める。あとから選んだ答えを翌朝聞き直さないため
       KMR_reason = '満了日を直したあとの記録をしまえませんでした';
       KMR_saveState(KMR_state);
+      if (KMR_reset) {
+        try { delete KMR_editing.entries[KMR_editKey]; KMR_writeEditing(KMR_editing); }
+        catch (KMR_e) { KMR_log('編集の印が残りました。次の毎朝の知らせで確かめます'); }
+      }
       return KMR_log(KMR_reset ? '確認欄を未確認に戻し、知らせを残しました' : '確認欄には書かず、満了日の控えを直しました');
     } catch (KMR_error) { return KMR_notifyError(KMR_reason); }
     finally { KMR_lock.releaseLock(); }
@@ -1270,6 +1353,8 @@ var KMR_APP = (function () {
       try {
         if (KMR_sp().getProperty('KMR_STATE_HEAD') === null) throw new Error('確定先がありません');
         var KMR_state = KMR_loadState();
+        KMR_reason = '途中で止まった編集の印があります。次の毎朝の知らせのあとで準備してください';
+        if (Object.keys(KMR_readEditing().entries).length) throw new Error('編集の印があります');
         KMR_reason = '一致しません';
         KMR_saveLegacyState(KMR_state);
         var KMR_legacy = KMR_loadLegacyState();
@@ -1300,6 +1385,11 @@ var KMR_APP = (function () {
   function KMR_preview() {
     var KMR_lines = ['契約満了の知らせ ' + KMR_VERSION + '（ためし。送っていません）'];
     var KMR_today = KMR_CORE.parseDate(new Date());
+    try {
+      var KMR_editing = KMR_readEditing(), KMR_entries = Object.keys(KMR_editing.entries);
+      var KMR_handoffs = KMR_entries.filter(function (KMR_key) { return KMR_editing.entries[KMR_key].handoff === true; }).length;
+      KMR_lines.push('編集の印：ふつうの件 ' + (KMR_entries.length - KMR_handoffs) + ' 件、引き継ぎ待ち ' + KMR_handoffs + ' 件');
+    } catch (KMR_e) { KMR_lines.push('編集の印：読めない'); }
     KMR_lines.push('今日：' + KMR_today, '送り先：ルーム ' + KMR_ROOM_ID);
     try {
       var KMR_members = KMR_readMembers();
